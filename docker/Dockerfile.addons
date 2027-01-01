@@ -1,0 +1,213 @@
+# Proprietary read-only OCI addon volume images for Lots microVMs (ADR-036).
+# Mounted read-only by Substrate ImageVolumeSource (virtiofs) on top of
+# redistributable session-base:vN:
+#   - target "chrome" (linux/amd64 only) -> /opt/google/chrome
+#   - target "agents" (amd64/arm64)      -> /opt/lots-addons/agents
+#
+# Keep each ARG CLAUDE_*= and ARG AGY_*= on a single line (exactly 1 occurrence)
+# so `scripts/golden-image.sh bump-agents --dockerfile sandboxes/coding-agents/Dockerfile.addons`
+# updates pins verbatim.
+
+# Claude Code publishes checksums in https://downloads.claude.ai/claude-code-releases/VERSION/manifest.json.
+FROM --platform=$BUILDPLATFORM buildpack-deps:bookworm-curl@sha256:a74523d7cca2436f4e3b6f5e47049d1830efbf473c33ebdf5a666f6f77425ebf AS agent-claude
+ARG TARGETARCH
+ARG MIRROR_URL=""
+ARG CLAUDE_VERSION=2.1.358
+ARG CLAUDE_AMD64_SHA256=b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
+ARG CLAUDE_ARM64_SHA256=8e28298e689f84b8fbe66f09ecf9acade601a50383a2bf4631bb33dd1c21c401
+RUN set -eu; \
+    export LC_ALL=C; \
+    case "${TARGETARCH}" in \
+      amd64) claude_arch="linux-x64"; claude_sha="${CLAUDE_AMD64_SHA256}" ;; \
+      arm64) claude_arch="linux-arm64"; claude_sha="${CLAUDE_ARM64_SHA256}" ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    mirror=""; \
+    if [ -n "${MIRROR_URL}" ]; then \
+      case "${MIRROR_URL}" in \
+        https://*) ;; \
+        *) echo "MIRROR_URL must start with https://" >&2; exit 1 ;; \
+      esac; \
+      case "${MIRROR_URL}" in \
+        https://|https:///*|https://:*|*[![:graph:]]*|*\"*|*"'"*|*\\*|*\[*|*\]*|*'{'*|*'}'*|*'#'*|*'?'*|*'@'*|*';'*|*'$'*|*'`'*) \
+          echo "MIRROR_URL contains invalid characters" >&2; exit 1 ;; \
+      esac; \
+      mirror="${MIRROR_URL%/}"; \
+    fi; \
+    if [ -n "${mirror}" ]; then \
+      fetch_url="${mirror}/claude-code-releases/${CLAUDE_VERSION}/${claude_arch}/claude"; \
+    else \
+      fetch_url="https://downloads.claude.ai/claude-code-releases/${CLAUDE_VERSION}/${claude_arch}/claude"; \
+    fi; \
+    mkdir -p /out; \
+    curl -fsSL --globoff --proto '=https' --proto-redir '=https' --tlsv1.2 -o /out/claude -- "${fetch_url}"; \
+    echo "${claude_sha}  /out/claude" | sha256sum -c -; \
+    chmod 0755 /out/claude
+
+# Antigravity CLI URLs and SHA-512 checksums come from the official auto-updater manifests.
+FROM --platform=$BUILDPLATFORM buildpack-deps:bookworm-curl@sha256:a74523d7cca2436f4e3b6f5e47049d1830efbf473c33ebdf5a666f6f77425ebf AS agent-agy
+ARG TARGETARCH
+ARG MIRROR_URL=""
+ARG AGY_VERSION=1.6.7
+ARG AGY_AMD64_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/linux-x64/cli_linux_x64.tar.gz
+ARG AGY_AMD64_SHA512=2de21550d8eebf98b21e7c5bbb430dadece3dc66a1ae021cab3feeab2fe42b76fc5729f446f4d7158f645225034b78465dcbdbcda4b7cab20500744de58fba6b
+ARG AGY_ARM64_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/linux-arm/cli_linux_arm64.tar.gz
+ARG AGY_ARM64_SHA512=07912ba513449f8804faf28dccf258482a104121f1c661f517f61dba1518533abcccef3451ef7b0463648a7260745ef2f088964a1c2de82d9727aacbab57eddd
+RUN set -eu; \
+    export LC_ALL=C; \
+    case "${TARGETARCH}" in \
+      amd64) agy_url="${AGY_AMD64_URL}"; agy_sha="${AGY_AMD64_SHA512}" ;; \
+      arm64) agy_url="${AGY_ARM64_URL}"; agy_sha="${AGY_ARM64_SHA512}" ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    fetch_url="${agy_url}"; \
+    if [ -n "${MIRROR_URL}" ]; then \
+      case "${MIRROR_URL}" in \
+        https://*) ;; \
+        *) echo "MIRROR_URL must start with https://" >&2; exit 1 ;; \
+      esac; \
+      case "${MIRROR_URL}" in \
+        https://|https:///*|https://:*|*[![:graph:]]*|*\"*|*"'"*|*\\*|*\[*|*\]*|*'{'*|*'}'*|*'#'*|*'?'*|*'@'*|*';'*|*'$'*|*'`'*) \
+          echo "MIRROR_URL contains invalid characters" >&2; exit 1 ;; \
+      esac; \
+      prefix="https://storage.googleapis.com/antigravity-public/"; \
+      case "${agy_url}" in \
+        "${prefix}"*) rel="${agy_url#"${prefix}"}" ;; \
+        *) echo "AGY URL must start with ${prefix} when MIRROR_URL is set" >&2; exit 1 ;; \
+      esac; \
+      [ -n "${rel}" ] || { echo "AGY URL has empty relative path" >&2; exit 1; }; \
+      fetch_url="${MIRROR_URL%/}/${rel}"; \
+    fi; \
+    mkdir -p /out; \
+    curl -fsSL --globoff --proto '=https' --proto-redir '=https' --tlsv1.2 -o /tmp/agy.tar.gz -- "${fetch_url}"; \
+    echo "${agy_sha}  /tmp/agy.tar.gz" | sha512sum -c -; \
+    tar -xzf /tmp/agy.tar.gz -C /tmp antigravity; \
+    test -f /tmp/antigravity && ! test -L /tmp/antigravity; \
+    mv /tmp/antigravity /out/agy; \
+    rm -f /tmp/agy.tar.gz; \
+    chmod 0755 /out/agy
+
+# Google Chrome (linux/amd64 only). Extracts /opt/google/chrome without QEMU by
+# requesting the amd64 package against a single-source APT list on $BUILDPLATFORM.
+FROM --platform=$BUILDPLATFORM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b AS addon-chrome
+ARG TARGETARCH
+ARG DEBIAN_FRONTEND=noninteractive
+RUN test "${TARGETARCH}" = "amd64" || { echo "addon-chrome supports linux/amd64 only (got TARGETARCH=${TARGETARCH})" >&2; exit 1; }
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      apt-transport-https \
+      ca-certificates \
+      curl \
+      gnupg; \
+    rm -rf /var/lib/apt/lists/*
+ARG MIRROR_URL=""
+ARG CHROME_DEB_URL=""
+ARG CHROME_DEB_SHA256=""
+ARG CHROME_VERSION=""
+ARG GOOGLE_CHROME_KEY_SHA256=54dea5f6c2a26091578cf52a999cebc6b64df478d37ad4dce96376b711e3b27c
+RUN set -eu; \
+    export LC_ALL=C; \
+    if [ "${TARGETARCH}" != "amd64" ]; then \
+      echo "addon-chrome supports linux/amd64 only (got TARGETARCH=${TARGETARCH})" >&2; exit 1; \
+    fi; \
+    mirror=""; \
+    if [ -n "${MIRROR_URL}" ]; then \
+      case "${MIRROR_URL}" in \
+        https://*) ;; \
+        *) echo "MIRROR_URL must start with https://" >&2; exit 1 ;; \
+      esac; \
+      case "${MIRROR_URL}" in \
+        https://|https:///*|https://:*|*[![:graph:]]*|*\"*|*"'"*|*\\*|*\[*|*\]*|*'{'*|*'}'*|*'#'*|*'?'*|*'@'*|*';'*|*'$'*|*'`'*) \
+          echo "MIRROR_URL contains invalid characters" >&2; exit 1 ;; \
+      esac; \
+      mirror="${MIRROR_URL%/}"; \
+    fi; \
+    if [ -n "${CHROME_DEB_URL}" ]; then \
+      [ -z "${MIRROR_URL}" ] || { echo "MIRROR_URL cannot be combined with CHROME_DEB_URL" >&2; exit 1; }; \
+      [ -z "${CHROME_VERSION}" ] || { echo "CHROME_VERSION cannot be combined with CHROME_DEB_URL" >&2; exit 1; }; \
+      case "${CHROME_DEB_URL}" in \
+        https://*) ;; \
+        *) echo "CHROME_DEB_URL must start with https://" >&2; exit 1 ;; \
+      esac; \
+      case "${CHROME_DEB_URL}" in \
+        https://|https:///*|https://:*|*[![:graph:]]*|*\"*|*"'"*|*\\*|*\[*|*\]*|*'{'*|*'}'*|*'#'*|*'@'*|*';'*|*'$'*|*'`'*) \
+          echo "CHROME_DEB_URL contains invalid characters" >&2; exit 1 ;; \
+      esac; \
+      case "${CHROME_DEB_SHA256}" in \
+        *[!0-9a-f]*) echo "CHROME_DEB_SHA256 must be 64 lowercase hex characters" >&2; exit 1 ;; \
+      esac; \
+      [ "${#CHROME_DEB_SHA256}" -eq 64 ] || { echo "CHROME_DEB_SHA256 must be 64 lowercase hex characters" >&2; exit 1; }; \
+    else \
+      [ -z "${CHROME_DEB_SHA256}" ] || { echo "CHROME_DEB_SHA256 requires CHROME_DEB_URL" >&2; exit 1; }; \
+      if [ -n "${CHROME_VERSION}" ]; then \
+        case "${CHROME_VERSION}" in \
+          [0-9]*) ;; \
+          *) echo "CHROME_VERSION must start with a digit" >&2; exit 1 ;; \
+        esac; \
+        case "${CHROME_VERSION}" in \
+          *[!0-9A-Za-z.+:~-]*) echo "CHROME_VERSION contains invalid characters" >&2; exit 1 ;; \
+        esac; \
+      fi; \
+    fi; \
+    install -d -m 1777 /tmp/deb; \
+    install -d -m 0755 /stage; \
+    if [ -n "${CHROME_DEB_URL}" ]; then \
+      deb_file="/tmp/deb/google-chrome-stable.deb"; \
+      curl -fsSL --globoff --proto '=https' --proto-redir '=https' --tlsv1.2 -o "${deb_file}" -- "${CHROME_DEB_URL}"; \
+      echo "${CHROME_DEB_SHA256}  ${deb_file}" | sha256sum -c -; \
+    else \
+      key_url="https://dl.google.com/linux/linux_signing_key.pub"; \
+      apt_url="https://dl.google.com/linux/chrome/deb/"; \
+      if [ -n "${mirror}" ]; then \
+        key_url="${mirror}/chrome/linux_signing_key.pub"; \
+        apt_url="${mirror}/chrome/deb/"; \
+      fi; \
+      curl -fsSL --globoff --proto '=https' --proto-redir '=https' --tlsv1.2 -o /tmp/google-chrome.key -- "${key_url}"; \
+      echo "${GOOGLE_CHROME_KEY_SHA256}  /tmp/google-chrome.key" | sha256sum -c -; \
+      install -d -m 0755 /usr/share/keyrings /etc/apt/sources.list.d; \
+      gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg < /tmp/google-chrome.key; \
+      rm -f /tmp/google-chrome.key; \
+      printf 'deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] %s stable main\n' "${apt_url}" \
+        > /etc/apt/sources.list.d/google-chrome.list; \
+      apt-get update \
+        -o APT::Architecture=amd64 \
+        -o APT::Architectures=amd64 \
+        -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/google-chrome.list \
+        -o Dir::Etc::sourceparts=- \
+        -o APT::Get::List-Cleanup=0; \
+      pkg="google-chrome-stable:amd64"; \
+      if [ -n "${CHROME_VERSION}" ]; then \
+        pkg="google-chrome-stable:amd64=${CHROME_VERSION}"; \
+      fi; \
+      (cd /tmp/deb && apt-get download \
+        -o APT::Architecture=amd64 \
+        -o APT::Architectures=amd64 \
+        -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/google-chrome.list \
+        -o Dir::Etc::sourceparts=- \
+        "${pkg}"); \
+      set -- /tmp/deb/*.deb; \
+      [ "$#" -eq 1 ] && [ -f "$1" ] || { echo "expected exactly one downloaded Chrome .deb" >&2; exit 1; }; \
+      deb_file="$1"; \
+    fi; \
+    dpkg-deb -x "${deb_file}" /stage; \
+    [ ! -L /stage/opt ] && [ -d /stage/opt ] || { echo "/stage/opt must be a directory, not a symlink" >&2; exit 1; }; \
+    [ ! -L /stage/opt/google ] && [ -d /stage/opt/google ] || { echo "/stage/opt/google must be a directory, not a symlink" >&2; exit 1; }; \
+    [ ! -L /stage/opt/google/chrome ] && [ -d /stage/opt/google/chrome ] || { echo "/stage/opt/google/chrome must be a directory, not a symlink" >&2; exit 1; }; \
+    test -f /stage/opt/google/chrome/google-chrome && test -x /stage/opt/google/chrome/google-chrome; \
+    if [ -e /stage/opt/google/chrome/chrome-sandbox ] || [ -L /stage/opt/google/chrome/chrome-sandbox ]; then \
+      test ! -L /stage/opt/google/chrome/chrome-sandbox; \
+      test -f /stage/opt/google/chrome/chrome-sandbox; \
+      chmod a-s /stage/opt/google/chrome/chrome-sandbox; \
+      test ! -u /stage/opt/google/chrome/chrome-sandbox && test ! -g /stage/opt/google/chrome/chrome-sandbox; \
+    fi; \
+    find /stage/opt/google/chrome -perm /6000 -exec chmod a-s {} +; \
+    test -z "$(find /stage/opt/google/chrome -perm /6000 -print -quit)"; \
+    rm -rf /tmp/deb /var/lib/apt/lists/* /etc/apt/sources.list.d/google-chrome.list
+
+FROM scratch AS chrome
+COPY --from=addon-chrome /stage/opt/google/chrome /
+
+FROM scratch AS agents
+COPY --from=agent-claude --chmod=0755 /out/claude /claude
+COPY --from=agent-agy --chmod=0755 /out/agy /agy

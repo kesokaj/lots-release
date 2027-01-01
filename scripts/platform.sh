@@ -7,13 +7,15 @@
 #
 # Usage:
 #   scripts/platform.sh build [--skip-session] [--session-tag <vN>] [--force-session-tag] [--no-push] [--skip-login] [--short-sha <hex>] [--publish-channel <stable|canary>] [--requires-installer|--no-requires-installer] [--seq <N>] [--notes <text>]
+#   scripts/platform.sh publish-session-base [--tag <vN>] [--image <REF_OR_TAR>] [--force-session-tag] [--no-push] [--skip-login] [--dry-run]
 #   scripts/platform.sh install-seaweedfs | uninstall-seaweedfs
 #   scripts/platform.sh install-portal [--allow-no-gcp-credentials] | uninstall-portal
 #   scripts/platform.sh install-observability [--with-gcp-observability] | uninstall-observability
 #   scripts/platform.sh install-ingress [--ingress-external-ip <IP>] | uninstall-ingress
-#   scripts/platform.sh install-cp [--with-observability] [--with-gcp-observability] [--with-ingress] [--ingress-external-ip <IP>] [--with-cp-kube-access=disabled|view|admin] [--allow-no-gcp-credentials]
+#   scripts/platform.sh install-cp [--with-observability] [--with-gcp-observability] [--with-ingress] [--ingress-external-ip <IP>] [--with-cp-kube-access=disabled|view|admin] [--allow-no-gcp-credentials] [--no-addons] [--skip-session-seed]
 #   scripts/platform.sh install-control-plane [flags]    (alias for install-cp)
-#   scripts/platform.sh install-session-image [--tag vN] [--force-session-tag] [--with-addons] [--addons-only] [--image REF_OR_TAR] [--repo NAME] [--context CTX] [--no-build] [--dry-run]
+#   scripts/platform.sh install-session-image [--tag vN] [--force-session-tag] [--with-addons|--no-addons|--addons-only] [--build-base] [--image REF_OR_TAR] [--repo NAME] [--context CTX] [--no-build] [--skip-if-exists] [--best-effort-addons] [--dry-run]
+#   scripts/platform.sh build-golden-image --repo golden/<name> [--dockerfile PATH] [--context DIR] [--tag vN] [--platform PLAT] [--kube-context CTX] [--no-push] [--force-session-tag] [--dry-run]
 #   scripts/platform.sh uninstall-control-plane
 #   scripts/platform.sh install-substrate <broker-id> | uninstall-substrate <broker-id>
 #   scripts/platform.sh install-taskd [<broker-id>|--standalone] | uninstall-taskd [<broker-id>|--standalone]
@@ -61,6 +63,9 @@ SESSION_IMAGE_REGISTRY="$(config_value SESSION_IMAGE_REGISTRY)"
 LOTS_OCI_SOURCE_URL="$(config_value LOTS_OCI_SOURCE_URL)"
 SESSION_IMAGE_TAG="$(config_value SESSION_IMAGE_TAG)"
 SESSION_IMAGE_TAG="${SESSION_IMAGE_TAG:-v9}"
+SESSION_BASE_UPSTREAM_IMAGE="$(config_value SESSION_BASE_UPSTREAM_IMAGE)"
+INSTALL_SESSION_ADDONS="$(config_value INSTALL_SESSION_ADDONS)"
+INSTALL_SESSION_ADDONS="${INSTALL_SESSION_ADDONS:-1}"
 OCI_ALLOWED_REALM_HOSTS="$(config_value OCI_ALLOWED_REALM_HOSTS)"
 OCI_ALLOWED_BLOB_REDIRECT_HOSTS="$(config_value OCI_ALLOWED_BLOB_REDIRECT_HOSTS)"
 IMAGE_PLATFORM="${IMAGE_PLATFORM:-}"
@@ -144,16 +149,37 @@ Commands:
       --no-requires-installer           Mark published bundle as not requiring manual install-cp (overrides git diff auto-detection)
       --seq <N>                         Explicit monotonic release bundle sequence (default: 0 = auto-increment from remote, 1 on 404)
       --notes <text>                    Optional release notes (<= 512 bytes) for published bundle
-  install-session-image [flags]         Build/push golden session-base (and optional addons) into in-cluster CP Zot over verified TLS port-forward (ADR-039)
+  publish-session-base [flags]          Publish redistributable OSS session-base:vN to IMAGE_REGISTRY (ADR-040)
+      --tag <vN>                        Sequential session tag (default: SESSION_IMAGE_TAG or v9)
+      --image <REF_OR_TAR>              Existing linux/amd64 OCI/docker-save tar or Docker image ref to publish
+      --force-session-tag               Overwrite an existing remote session-base:<tag> even if remote digest differs
+      --no-push                         Build/tag locally without remote login, push, or rewriting images.env
+      --skip-login                      Skip isolated transient OCI registry login and preserve caller DOCKER_CONFIG
+      --dry-run                         Print planned publish ref without pushing or mutating images.env
+  install-session-image [flags]         Seed golden session-base from public GHCR (zero Docker) and build/push local addons into CP Zot (ADR-040)
       --tag <vN>                        Sequential session tag (default: SESSION_IMAGE_TAG or v9)
       --force-session-tag               Overwrite an existing Zot <repo>:<tag> even if remote digest differs
-      --with-addons                     Also build and push golden/session-addons-{chrome,agents}:<tag>
+      --with-addons                     Build and push golden/session-addons-{chrome,agents}:<tag> (default on for golden/session-base)
+      --no-addons                       Skip building/pushing local proprietary addons (base OSS session image only)
       --addons-only                     Build and push only golden/session-addons-{chrome,agents}:<tag>
-      --image <REF_OR_TAR>              Pre-built OCI/docker-save tar path or local Docker image ref to push
+      --build-base                      Build session-base locally from sandboxes/coding-agents/Dockerfile instead of mirroring upstream GHCR
+      --image <REF_OR_TAR>              Pre-built OCI/docker-save tar path or image ref to push as base
       --repo <NAME>                     Target Zot repository path (default: golden/session-base)
       --context <CTX>                   Control-plane kubectl context (default: CP_CONTEXT)
       --no-build                        Skip docker buildx build and push --image or existing local image
+      --skip-if-exists                  Skip targets already present in CP Zot (idempotent first-install seeding)
+      --best-effort-addons              Warn with make install-session-addons hint instead of failing when Docker is unavailable
       --dry-run                         Print planned commands without mutating Zot, images.env, or cluster
+  build-golden-image [flags]            Build a custom golden Dockerfile and push it into CP Zot golden/<name>:<tag> (ADR-040)
+      --repo <golden/name>              Target CP Zot repository path (required, must start with golden/)
+      --dockerfile <PATH>               Path to custom Dockerfile (default: ./Dockerfile)
+      --context <DIR>                   Docker build context directory (default: directory containing --dockerfile)
+      --tag <vN>                        Sequential golden tag (default: v1)
+      --platform <PLAT>                 Target platform (default: linux/amd64)
+      --kube-context <CTX>              Control-plane kubectl context (default: CP_CONTEXT)
+      --no-push                         Build locally without pushing to CP Zot
+      --force-session-tag               Overwrite an existing Zot <repo>:<tag> even if remote digest differs
+      --dry-run                         Print planned build and push commands without mutating Zot
   install-seaweedfs                     Install SeaweedFS S3 object store on the control-plane cluster
   uninstall-seaweedfs                   Remove SeaweedFS S3 resources from the control-plane cluster
   install-portal [flags]                Install portal, lots-updater, model-gateway, ssh-gateway, kube-gateway, git-gateway, build-gateway, internal-proxy, cred-provider, lots-builders, secrets, and control-plane NetworkPolicy
@@ -173,6 +199,8 @@ Commands:
       --with-cp-kube-access=disabled|view|admin
                                         Direct Control Plane kube-gateway access mode (default: admin, super_admin-only per ADR-038)
       --allow-no-gcp-credentials        Allow missing GCP_CREDENTIALS_FILE when PROJECT_ID is set (GCE VM metadata / Workload Identity / offline 503 mode)
+      --no-addons                       Skip building/pushing local proprietary addons during first-install CP Zot seeding (or INSTALL_SESSION_ADDONS=0)
+      --skip-session-seed               Skip automatic first-install CP Zot golden session-base and addon seeding
   install-control-plane [flags]         Alias for install-cp
   uninstall-control-plane               Remove the control-plane namespace
   install-substrate <broker-id>         Install Agent Substrate (ate-setup), S3 snapshots, and microVM WorkerPool
@@ -658,8 +686,8 @@ load_images_env() {
     GIT_GATEWAY_IMAGE BUILD_GATEWAY_IMAGE INTERNAL_PROXY_IMAGE CRED_PROVIDER_IMAGE
     LOTS_CRI_CRED_PROVIDER_IMAGE BROKER_GATEWAY_IMAGE LOTS_AGENT_IMAGE
     LOTS_UPDATER_IMAGE TASKD_IMAGE LOTS_RUNNER_VOLUME_IMAGE
-    SESSION_IMAGE SESSION_ADDON_CHROME_IMAGE SESSION_ADDON_AGENTS_IMAGE
-    SESSION_ADDON_IMAGE_VOLUMES
+    SESSION_BASE_UPSTREAM_IMAGE SESSION_IMAGE SESSION_ADDON_CHROME_IMAGE
+    SESSION_ADDON_AGENTS_IMAGE SESSION_ADDON_IMAGE_VOLUMES
   )
   local f key val state_val override
   for f in "$ROOT/images.env" "$STATE_DIR/images.env"; do
@@ -833,6 +861,14 @@ _cleanup_cmd_build() {
   if [[ -n "${_build_forbidden_jwks_tmp:-}" ]]; then
     rm -f "${_build_forbidden_jwks_tmp}"
     _build_forbidden_jwks_tmp=""
+  fi
+  if [[ -n "${_build_publish_images_tmp:-}" ]]; then
+    rm -f "${_build_publish_images_tmp}"
+    _build_publish_images_tmp=""
+  fi
+  if [[ -n "${_build_relabel_dir:-}" ]]; then
+    rm -rf "${_build_relabel_dir}"
+    _build_relabel_dir=""
   fi
   for host in ${_build_oci_hosts[@]+"${_build_oci_hosts[@]}"}; do
     docker logout "$host" >/dev/null 2>&1 || true
@@ -1404,10 +1440,24 @@ publish_release_bundle() {
     req_installer=1
   fi
 
+  local publish_images_env="$STATE_DIR/images.env"
+  [[ ! -L "$STATE_DIR/images.env" ]] || die "refusing symlink images.env: $STATE_DIR/images.env"
+  _build_publish_images_tmp=""
+  if [[ -z "$session_reg" ]] && grep -q '^SESSION_IMAGE=zot\.lots\.svc\.cluster\.local:5000/' "$STATE_DIR/images.env" 2>/dev/null; then
+    _build_publish_images_tmp="$(umask 077 && mktemp "$STATE_DIR/.bundle-images.env.XXXXXX")" ||
+      die "failed to create filtered images.env for lots-bundle publish"
+    chmod 0600 "$_build_publish_images_tmp"
+    local grep_rc=0
+    grep -v '^SESSION_IMAGE=' "$STATE_DIR/images.env" >"$_build_publish_images_tmp" || grep_rc=$?
+    (( grep_rc == 0 || grep_rc == 1 )) ||
+      die "failed filtering SESSION_IMAGE from $STATE_DIR/images.env (exit ${grep_rc})"
+    publish_images_env="$_build_publish_images_tmp"
+  fi
+
   local -a publish_args=(
     publish
     --channel "$channel"
-    --images-env "$STATE_DIR/images.env"
+    --images-env "$publish_images_env"
     --key-file "$signing_key_file"
     --registry "$IMAGE_REGISTRY"
     --commit "$short_sha"
@@ -1430,7 +1480,13 @@ publish_release_bundle() {
   fi
 
   log "publishing signed release bundle to ${IMAGE_REGISTRY}/bundle:${channel} (commit=${short_sha}, schemaVersion=${schema_ver}, requiresInstaller=${req_installer})"
-  GOTOOLCHAIN=auto GOWORK=off GOFLAGS='' go -C "$ROOT/apps/lots-updater" run ./cmd/lots-bundle "${publish_args[@]}"
+  local pub_rc=0
+  GOTOOLCHAIN=auto GOWORK=off GOFLAGS='' go -C "$ROOT/apps/lots-updater" run ./cmd/lots-bundle "${publish_args[@]}" || pub_rc=$?
+  if [[ -n "${_build_publish_images_tmp:-}" ]]; then
+    rm -f "$_build_publish_images_tmp"
+    _build_publish_images_tmp=""
+  fi
+  return "$pub_rc"
 }
 
 cmd_build() {
@@ -1519,16 +1575,28 @@ cmd_build() {
   IMAGE_REGISTRY="$(resolve_effective_image_registry)"
   IMAGE_REGISTRY="${IMAGE_REGISTRY%/}"
 
-  local session_reg="" session_img="" session_chrome_img="" session_agents_img="" session_addon_vols="" short_sha zot_session_reg=0
+  local session_reg="" session_img="" session_base_upstream_img="" session_chrome_img="" session_agents_img="" session_addon_vols="" short_sha zot_session_reg=0
   session_reg="$(resolve_session_image_registry)"
   if is_in_cluster_zot_registry "$session_reg"; then
     zot_session_reg=1
   fi
+  if [[ -L "$STATE_DIR/images.env" ]]; then
+    die "refusing symlink images.env: $STATE_DIR/images.env"
+  fi
+  if [[ -n "${SESSION_BASE_UPSTREAM_IMAGE:-}" ]]; then
+    session_base_upstream_img="${SESSION_BASE_UPSTREAM_IMAGE}"
+  elif [[ ! -L "$STATE_DIR/images.env" && -f "$STATE_DIR/images.env" ]]; then
+    session_base_upstream_img="$(_env_file_value "$STATE_DIR/images.env" SESSION_BASE_UPSTREAM_IMAGE)"
+  fi
+  if [[ -z "$session_base_upstream_img" && ! -L "$ROOT/images.env" && -f "$ROOT/images.env" ]]; then
+    session_base_upstream_img="$(_env_file_value "$ROOT/images.env" SESSION_BASE_UPSTREAM_IMAGE)"
+  fi
+  if (( ! no_push )) && [[ -n "$session_base_upstream_img" ]]; then
+    [[ "$session_base_upstream_img" != -* && "$session_base_upstream_img" != *$'\n'* && "$session_base_upstream_img" =~ ^[^[:space:]@]+@sha256:[0-9a-f]{64}$ ]] ||
+      die "SESSION_BASE_UPSTREAM_IMAGE must be pinned with @sha256:<64-hex> (got: ${session_base_upstream_img})"
+  fi
   if (( zot_session_reg )); then
     log "session images live in CP Zot (${session_reg}) and are installed via 'make install-session-image' after 'make k8s-install-cp'; skipping session-base push during build"
-    if [[ -L "$STATE_DIR/images.env" ]]; then
-      die "refusing symlink images.env: $STATE_DIR/images.env"
-    fi
     if [[ -n "${SESSION_IMAGE:-}" ]]; then
       session_img="${SESSION_IMAGE}"
     elif [[ ! -L "$STATE_DIR/images.env" && -f "$STATE_DIR/images.env" ]]; then
@@ -1634,6 +1702,9 @@ cmd_build() {
     {
       printf 'PORTAL_IMAGE=%s\nMODEL_GATEWAY_IMAGE=%s\nSSH_GATEWAY_IMAGE=%s\nKUBE_GATEWAY_IMAGE=%s\nGIT_GATEWAY_IMAGE=%s\nBUILD_GATEWAY_IMAGE=%s\nINTERNAL_PROXY_IMAGE=%s\nCRED_PROVIDER_IMAGE=%s\nLOTS_CRI_CRED_PROVIDER_IMAGE=%s\nBROKER_GATEWAY_IMAGE=%s\nLOTS_UPDATER_IMAGE=%s\nTASKD_IMAGE=%s\nLOTS_RUNNER_VOLUME_IMAGE=%s\n' \
         "$portal_img" "$gw_img" "$ssh_gw_img" "$kube_gw_img" "$git_gw_img" "$build_gw_img" "$internal_proxy_img" "$cred_img" "$cri_cred_img" "$broker_img" "$updater_img" "$tasks_img" "$runner_vol_img"
+      if [[ -n "$session_base_upstream_img" ]]; then
+        printf 'SESSION_BASE_UPSTREAM_IMAGE=%s\n' "$session_base_upstream_img"
+      fi
       if [[ -n "$session_img" ]]; then
         printf 'SESSION_IMAGE=%s\n' "$session_img"
       fi
@@ -4307,12 +4378,15 @@ cmd_install_control_plane() {
   need_cmd python3
   local with_obs=1 with_gcp_obs=0 with_ingress=1 ingress_external_ip="" allow_no_gcp_credentials=0
   local cp_kube_access="${KUBE_ACCESS_CP_MODE:-admin}"
+  local install_session_addons="${INSTALL_SESSION_ADDONS:-1}" skip_session_seed=0
   while (( $# > 0 )); do
     case "$1" in
       --with-observability) with_obs=1 ;;
       --with-gcp-observability) with_gcp_obs=1 ;;
       --with-ingress) with_ingress=1 ;;
       --allow-no-gcp-credentials) allow_no_gcp_credentials=1 ;;
+      --no-addons) install_session_addons=0 ;;
+      --skip-session-seed) skip_session_seed=1 ;;
       --ingress-external-ip)
         shift
         ingress_external_ip="$(validate_ip_address "--ingress-external-ip" "${1:-}")"
@@ -4332,6 +4406,10 @@ cmd_install_control_plane() {
     esac
     shift || true
   done
+  case "$install_session_addons" in
+    0|1) ;;
+    *) die "invalid INSTALL_SESSION_ADDONS='${install_session_addons}' (must be 0 or 1)" ;;
+  esac
   case "$cp_kube_access" in
     disabled|view|admin) ;;
     *) die "invalid --with-cp-kube-access '${cp_kube_access}': must be disabled, view, or admin" ;;
@@ -4417,6 +4495,28 @@ cmd_install_control_plane() {
   kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/lots-updater --timeout=120s
   if declare -F record_lots_updater_installed_commit >/dev/null; then
     record_lots_updater_installed_commit "$CP_CONTEXT"
+  fi
+  if (( ! skip_session_seed )) &&
+    declare -F cmd_install_session_image >/dev/null &&
+    declare -F is_in_cluster_zot_registry >/dev/null &&
+    declare -F resolve_session_image_registry >/dev/null; then
+    local cp_session_reg=""
+    cp_session_reg="$(resolve_session_image_registry)"
+    if is_in_cluster_zot_registry "$cp_session_reg"; then
+      log "waiting for zot"
+      kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/zot --timeout=180s
+      local -a seed_args=(
+        --context "$CP_CONTEXT"
+        --tag "${SESSION_IMAGE_TAG:-v9}"
+        --skip-if-exists
+        --best-effort-addons
+      )
+      if [[ "$install_session_addons" == "0" ]]; then
+        seed_args+=(--no-addons)
+      fi
+      log "seeding in-cluster CP Zot golden session image(s) (idempotent)"
+      cmd_install_session_image "${seed_args[@]}"
+    fi
   fi
 
   local portal_ep="" caddy_ep="" ssh_ep="" resolved_broker_domain=""
@@ -5664,25 +5764,23 @@ _fetch_cp_zot_ca() {
 }
 
 _fetch_cp_zot_portal_pw() {
-  local ctx="$1" out_file="$2" b64=""
+  local ctx="$1" out_file="$2" b64="" k_err="" k_rc=0
   local pw_src="$STATE_DIR/secrets/zot_portal_pw"
-  if [[ -L "$pw_src" ]]; then
-    die "refusing symlink Zot portal credential file: ${pw_src}"
+  [[ ! -L "$out_file" ]] || die "refusing symlink Zot portal temp credential file: ${out_file}"
+  if [[ -n "$ctx" ]] && command -v kubectl >/dev/null 2>&1; then
+    local k_err_file="${out_file}.kerr"
+    b64="$(kubectl --context "$ctx" -n lots get secret zot-portal-auth -o jsonpath='{.data.portal-password}' 2>"$k_err_file")" || k_rc=$?
+    k_err="$(tr '\n\r' '  ' <"$k_err_file" 2>/dev/null || true)"
+    rm -f "$k_err_file"
   fi
-  if [[ ! -L "$pw_src" && -f "$pw_src" && -s "$pw_src" ]]; then
-    (umask 077 && cp "$pw_src" "$out_file")
-    chmod 0600 "$out_file"
-    return 0
-  fi
-  b64="$(kubectl --context "$ctx" -n lots get secret zot-portal-auth -o jsonpath='{.data.portal-password}' 2>/dev/null || true)"
-  [[ -n "${b64//[[:space:]]/}" ]] ||
-    die "unable to resolve Zot portal password from $STATE_DIR/secrets/zot_portal_pw or Secret/zot-portal-auth on ${ctx}"
-  printf '%s' "$b64" | python3 -c '
+  if (( k_rc == 0 )) && [[ -n "${b64//[[:space:]]/}" ]]; then
+    printf '%s' "$b64" | python3 -c '
 import base64, os, sys
 raw = base64.b64decode("".join(sys.stdin.read().split()).encode("ascii"), validate=True).strip()
-if not raw:
+if not raw or any(b in raw for b in (b"\r", b"\n", b"\x00")):
     sys.exit(1)
-fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+fd = os.open(sys.argv[1], flags, 0o600)
 try:
     os.fchmod(fd, 0o600)
     fh = os.fdopen(fd, "wb")
@@ -5692,6 +5790,18 @@ except Exception:
 with fh:
     fh.write(raw + b"\n")
 ' "$out_file" || die "failed to decode Zot portal password from Kubernetes secret"
+    return 0
+  fi
+  if [[ -L "$pw_src" ]]; then
+    die "refusing symlink Zot portal credential file: ${pw_src}"
+  fi
+  if [[ ! -L "$pw_src" && -f "$pw_src" && -s "$pw_src" ]]; then
+    warn "could not read live Secret/zot-portal-auth from context '${ctx}' (${k_err:-empty secret}); falling back to local ${pw_src}"
+    (umask 077 && cp "$pw_src" "$out_file")
+    chmod 0600 "$out_file"
+    return 0
+  fi
+  die "unable to resolve Zot portal password from Secret/zot-portal-auth on ${ctx} (${k_err:-empty}) or $STATE_DIR/secrets/zot_portal_pw"
 }
 
 _pick_free_local_port() {
@@ -5762,6 +5872,107 @@ except Exception:
 PY
 }
 
+_validate_golden_repo() {
+  local cmd_name="$1" repo="$2"
+  local LC_ALL=C
+  [[ "$repo" != *$'\n'* && "$repo" =~ ^golden/[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*$ ]] ||
+    die "${cmd_name}: --repo '${repo}' must be a valid golden/* repository path"
+}
+
+_validate_oci_ref_token() {
+  local cmd_name="$1" label="$2" val="$3"
+  local LC_ALL=C
+  [[ -n "$val" && "$val" != -* && "$val" != *[[:space:]]* && "$val" != *[[:cntrl:]]* && "$val" != *'#'* && "$val" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] ||
+    die "${cmd_name}: invalid ${label} '${val}' (must be a single OCI image reference token without whitespace or control characters)"
+}
+
+_validate_safe_arg_token() {
+  local cmd_name="$1" label="$2" val="$3"
+  local LC_ALL=C
+  [[ -n "$val" && "$val" != -* && "$val" != *[[:cntrl:]]* ]] ||
+    die "${cmd_name}: invalid ${label} '${val}': must not start with '-' or contain control characters"
+}
+
+_find_addons_dockerfile() {
+  local cand=""
+  for cand in "$ROOT/sandboxes/coding-agents/Dockerfile.addons" "$ROOT/docker/Dockerfile.addons"; do
+    if [[ -L "$cand" ]]; then
+      die "refusing symlink Dockerfile.addons: ${cand}"
+    fi
+    if [[ -f "$cand" && -r "$cand" ]]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+_resolve_session_base_upstream_image() {
+  local tag="$1" val=""
+  if [[ -n "${SESSION_BASE_UPSTREAM_IMAGE:-}" ]]; then
+    val="${SESSION_BASE_UPSTREAM_IMAGE}"
+  elif declare -F config_value >/dev/null; then
+    val="$(config_value SESSION_BASE_UPSTREAM_IMAGE)"
+  fi
+  if [[ -z "$val" ]]; then
+    [[ ! -L "$STATE_DIR/images.env" ]] || die "refusing symlink images.env: $STATE_DIR/images.env"
+    if [[ -f "$STATE_DIR/images.env" ]]; then
+      val="$(_env_file_value "$STATE_DIR/images.env" SESSION_BASE_UPSTREAM_IMAGE)"
+    fi
+  fi
+  if [[ -z "$val" ]]; then
+    [[ ! -L "$ROOT/images.env" ]] || die "refusing symlink images.env: $ROOT/images.env"
+    if [[ -f "$ROOT/images.env" ]]; then
+      val="$(_env_file_value "$ROOT/images.env" SESSION_BASE_UPSTREAM_IMAGE)"
+    fi
+  fi
+  if [[ -n "$val" ]]; then
+    _validate_oci_ref_token "install-session-image" "SESSION_BASE_UPSTREAM_IMAGE" "$val"
+    local no_digest="${val%%@*}"
+    local last_seg="${no_digest##*/}"
+    if [[ "$last_seg" == *":${tag}" ]] || { [[ "$last_seg" != *":"* ]] && [[ "$tag" == "${SESSION_IMAGE_TAG:-v9}" ]]; }; then
+      if [[ "$val" != *@sha256:* ]]; then
+        warn "SESSION_BASE_UPSTREAM_IMAGE '${val}' is not digest-pinned (@sha256:...)"
+      fi
+      printf '%s\n' "$val"
+      return 0
+    fi
+    warn "SESSION_BASE_UPSTREAM_IMAGE '${val}' does not match requested --tag ${tag}; falling back to unpinned ${tag}"
+  fi
+  local reg=""
+  if declare -F resolve_effective_image_registry >/dev/null; then
+    reg="$(resolve_effective_image_registry)"
+  else
+    reg="${IMAGE_REGISTRY:-${DEFAULT_IMAGE_REGISTRY:-ghcr.io/kesokaj/lots-release}}"
+  fi
+  local fallback="${reg%/}/session-base:${tag}"
+  warn "SESSION_BASE_UPSTREAM_IMAGE is not digest-pinned for ${tag}; mirroring mutable tag ${fallback}"
+  printf '%s\n' "$fallback"
+}
+
+_zot_check_exists() {
+  local local_port="$1" ca_file="$2" pw_file="$3" trepo="$4" tag="$5"
+  local out="" rc=0
+  out="$(python3 "$py_oci_push" \
+    --check-exists \
+    --host 127.0.0.1 \
+    --port "$local_port" \
+    --server-name zot.lots.svc.cluster.local \
+    --ca-file "$ca_file" \
+    --repo "$trepo" \
+    --tag "$tag" \
+    --username portal \
+    --cred-file "$pw_file")" || rc=$?
+  if (( rc == 0 )); then
+    printf '%s\n' "$out"
+    return 0
+  fi
+  if (( rc == 2 )); then
+    return 2
+  fi
+  die "failed checking existing Zot manifest ${trepo}:${tag} (exit ${rc})"
+}
+
 _prepare_session_oci_tar() {
   local mode="$1" tar_path="$2" tag="$3" image_arg="$4" no_build="$5" repo="$6"
   if [[ "$mode" == "base" ]]; then
@@ -5794,7 +6005,7 @@ _prepare_session_oci_tar() {
       return 0
     fi
     [[ -f "$ROOT/sandboxes/coding-agents/Dockerfile" ]] ||
-      die "sandboxes/coding-agents/Dockerfile not found in ${ROOT}; pass --image <ref-or-tar> to push a pre-built session image"
+      die "sandboxes/coding-agents/Dockerfile not found in ${ROOT}; omit --build-base to mirror public GHCR session-base or pass --image <ref-or-tar>"
     need_cmd docker
     log "building ${repo}:${tag} OCI tarball (linux/amd64)"
     docker buildx build --platform linux/amd64 --provenance=false \
@@ -5805,18 +6016,47 @@ _prepare_session_oci_tar() {
 
   (( ! no_build )) ||
     die "install-session-image: --no-build cannot be combined with --with-addons or --addons-only"
-  [[ -f "$ROOT/sandboxes/coding-agents/Dockerfile.addons" ]] ||
-    die "sandboxes/coding-agents/Dockerfile.addons not found in ${ROOT}"
+  local addons_df="" addons_ctx=""
+  addons_df="$(_find_addons_dockerfile)" ||
+    die "Dockerfile.addons not found under ${ROOT}/sandboxes/coding-agents or ${ROOT}/docker"
+  addons_ctx="$(dirname "$addons_df")"
   need_cmd docker
-  log "building addon target '${mode}' (${repo}:${tag}) OCI tarball (linux/amd64)"
+  log "building addon target '${mode}' (${repo}:${tag}) OCI tarball (linux/amd64) from ${addons_df}"
   docker buildx build --platform linux/amd64 --provenance=false \
-    --target "$mode" -f "$ROOT/sandboxes/coding-agents/Dockerfile.addons" \
-    --output "type=oci,dest=${tar_path}" "$ROOT/sandboxes/coding-agents" >&2
+    --target "$mode" -f "$addons_df" \
+    --output "type=oci,dest=${tar_path}" "$addons_ctx" >&2
   printf '%s\n' "$tar_path"
 }
 
 _patch_portal_session_images() {
   local ctx="$1" session_img="$2" chrome_img="$3" agents_img="$4"
+  if [[ -z "$session_img" && -z "$chrome_img" && -z "$agents_img" ]]; then
+    return 0
+  fi
+  local cur_cm="" already_synced=""
+  cur_cm="$(kubectl --context "$ctx" -n lots get configmap portal-settings -o json 2>/dev/null || true)"
+  if [[ -n "$cur_cm" ]]; then
+    already_synced="$(python3 -c '
+import json, sys
+s_img, c_img, a_img = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    data = (json.loads(sys.stdin.read()) or {}).get("data") or {}
+except Exception:
+    data = {}
+checks = []
+if s_img:
+    checks.append(data.get("SESSION_IMAGE") == s_img)
+if c_img:
+    checks.append(data.get("SESSION_ADDON_CHROME_IMAGE") == c_img)
+if a_img:
+    checks.append(data.get("SESSION_ADDON_AGENTS_IMAGE") == a_img)
+print("1" if checks and all(checks) else "0")
+' "$session_img" "$chrome_img" "$agents_img" <<<"$cur_cm")"
+  fi
+  if [[ "$already_synced" == "1" ]]; then
+    log "ConfigMap/portal-settings already matches installed session image(s); skipping Portal restart"
+    return 0
+  fi
   local cm_patch=""
   cm_patch="$(python3 - "$session_img" "$chrome_img" "$agents_img" <<'PY'
 import json, sys
@@ -5852,31 +6092,48 @@ _cleanup_install_session_image() {
 }
 
 cmd_install_session_image() {
-  local tag="${SESSION_IMAGE_TAG:-v9}" with_addons=0 addons_only=0 force_session_tag=0
+  local tag="${SESSION_IMAGE_TAG:-v9}" with_addons_explicit=0 no_addons_explicit=0
+  local addons_only=0 force_session_tag=0 build_base=0
   local image_arg="" repo="golden/session-base" ctx="${CP_CONTEXT:-}"
-  local no_build=0 dry_run=0
+  local no_build=0 skip_if_exists=0 best_effort_addons=0 dry_run=0
   while (( $# > 0 )); do
     case "$1" in
       --tag)
         (( $# >= 2 )) && [[ -n "$2" ]] || die "install-session-image: --tag requires a value"
         tag="$2"; shift 2 ;;
-      --tag=*) tag="${1#--tag=}"; shift ;;
+      --tag=*)
+        tag="${1#--tag=}"
+        [[ -n "$tag" ]] || die "install-session-image: --tag requires a value"
+        shift ;;
       --force-session-tag) force_session_tag=1; shift ;;
-      --with-addons) with_addons=1; shift ;;
+      --with-addons) with_addons_explicit=1; shift ;;
+      --no-addons) no_addons_explicit=1; shift ;;
       --addons-only) addons_only=1; shift ;;
+      --build-base) build_base=1; shift ;;
       --image)
         (( $# >= 2 )) && [[ -n "$2" ]] || die "install-session-image: --image requires a value"
         image_arg="$2"; shift 2 ;;
-      --image=*) image_arg="${1#--image=}"; shift ;;
+      --image=*)
+        image_arg="${1#--image=}"
+        [[ -n "$image_arg" ]] || die "install-session-image: --image requires a value"
+        shift ;;
       --repo)
         (( $# >= 2 )) && [[ -n "$2" ]] || die "install-session-image: --repo requires a value"
         repo="$2"; shift 2 ;;
-      --repo=*) repo="${1#--repo=}"; shift ;;
+      --repo=*)
+        repo="${1#--repo=}"
+        [[ -n "$repo" ]] || die "install-session-image: --repo requires a value"
+        shift ;;
       --context)
         (( $# >= 2 )) && [[ -n "$2" ]] || die "install-session-image: --context requires a value"
         ctx="$2"; shift 2 ;;
-      --context=*) ctx="${1#--context=}"; shift ;;
+      --context=*)
+        ctx="${1#--context=}"
+        [[ -n "$ctx" ]] || die "install-session-image: --context requires a value"
+        shift ;;
       --no-build) no_build=1; shift ;;
+      --skip-if-exists) skip_if_exists=1; shift ;;
+      --best-effort-addons) best_effort_addons=1; shift ;;
       --dry-run) dry_run=1; shift ;;
       -h|--help) usage; return 0 ;;
       *) die "install-session-image: unknown argument: $1" ;;
@@ -5884,40 +6141,78 @@ cmd_install_session_image() {
   done
 
   validate_session_image_tag "$tag"
-  local LC_ALL=C
-  [[ "$repo" != *$'\n'* && "$repo" =~ ^golden/[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*$ ]] ||
-    die "install-session-image: --repo '${repo}' must be a valid golden/* repository path"
-  if (( with_addons && addons_only )); then
+  _validate_golden_repo "install-session-image" "$repo"
+  if (( with_addons_explicit && no_addons_explicit )); then
+    die "install-session-image: cannot combine --with-addons and --no-addons"
+  fi
+  if (( with_addons_explicit && addons_only )); then
     die "install-session-image: cannot combine --with-addons and --addons-only"
+  fi
+  if (( no_addons_explicit && addons_only )); then
+    die "install-session-image: cannot combine --no-addons and --addons-only"
   fi
   if (( addons_only )) && [[ -n "$image_arg" ]]; then
     die "install-session-image: cannot combine --addons-only with --image"
   fi
-  if (( no_build )) && (( with_addons || addons_only )); then
+  if (( addons_only && build_base )); then
+    die "install-session-image: cannot combine --addons-only with --build-base"
+  fi
+  if (( build_base )) && [[ -n "$image_arg" ]]; then
+    die "install-session-image: cannot combine --build-base with --image"
+  fi
+  if (( no_build && build_base )); then
+    die "install-session-image: cannot combine --no-build with --build-base"
+  fi
+  if (( no_build )) && (( with_addons_explicit || addons_only )); then
     die "install-session-image: --no-build cannot be combined with --with-addons or --addons-only"
   fi
   if [[ -n "$image_arg" ]]; then
-    if [[ "$image_arg" == -* || "$image_arg" == *[[:cntrl:]]* ]]; then
-      die "install-session-image: invalid --image '${image_arg}': must not start with '-' or contain control characters"
-    fi
+    _validate_safe_arg_token "install-session-image" "--image" "$image_arg"
     if [[ -e "$image_arg" || -L "$image_arg" || "$image_arg" == /* || "$image_arg" == ./* || "$image_arg" == ../* || "$image_arg" == *.tar || "$image_arg" == *.tgz || "$image_arg" == *.tar.gz ]]; then
       [[ ! -L "$image_arg" ]] || die "install-session-image: --image tar must not be a symlink: ${image_arg}"
       [[ -f "$image_arg" && -r "$image_arg" ]] || die "install-session-image: --image tar does not exist or is not readable: ${image_arg}"
     fi
   fi
   [[ -n "$ctx" ]] || die "set CP_CONTEXT or pass --context for install-session-image"
+  _validate_safe_arg_token "install-session-image" "--context" "$ctx"
+
+  local addons_cfg="${INSTALL_SESSION_ADDONS:-1}"
+  case "$addons_cfg" in
+    0|1) ;;
+    *) die "install-session-image: invalid INSTALL_SESSION_ADDONS='${addons_cfg}' (must be 0 or 1)" ;;
+  esac
+  local include_addons=0
+  if (( addons_only || with_addons_explicit )); then
+    include_addons=1
+  elif (( no_addons_explicit || no_build )); then
+    include_addons=0
+  elif [[ "$repo" != "golden/session-base" ]] || [[ "$addons_cfg" == "0" ]]; then
+    include_addons=0
+  else
+    include_addons=1
+  fi
+
+  local upstream_ref=""
+  if (( ! addons_only && ! build_base && ! no_build )) && [[ -z "$image_arg" ]]; then
+    upstream_ref="$(_resolve_session_base_upstream_image "$tag")"
+  fi
 
   local -a targets=()
   if (( ! addons_only )); then
     targets+=("base:${repo}:SESSION_IMAGE")
   fi
-  if (( with_addons || addons_only )); then
+  if (( include_addons )); then
     targets+=("chrome:golden/session-addons-chrome:SESSION_ADDON_CHROME_IMAGE")
     targets+=("agents:golden/session-addons-agents:SESSION_ADDON_AGENTS_IMAGE")
   fi
 
   if (( dry_run )); then
-    local spec mode trepo tkey
+    local spec mode trepo tkey addons_df_hint="docker/Dockerfile.addons"
+    if addons_df_hint="$(_find_addons_dockerfile 2>/dev/null)"; then
+      addons_df_hint="${addons_df_hint#"$ROOT/"}"
+    else
+      addons_df_hint="docker/Dockerfile.addons"
+    fi
     log "[dry-run] install-session-image context=${ctx} tag=${tag} targets=${#targets[@]}"
     for spec in "${targets[@]}"; do
       IFS=':' read -r mode trepo tkey <<<"$spec"
@@ -5926,11 +6221,13 @@ cmd_install_session_image() {
           printf 'source=%s -> push zot.lots.svc.cluster.local:5000/%s:%s (%s)\n' "$image_arg" "$trepo" "$tag" "$tkey"
         elif (( no_build )); then
           printf 'docker save local session-base:%s -> push zot.lots.svc.cluster.local:5000/%s:%s (%s)\n' "$tag" "$trepo" "$tag" "$tkey"
-        else
+        elif (( build_base )); then
           printf 'docker buildx build --platform linux/amd64 --provenance=false --output type=oci -> push zot.lots.svc.cluster.local:5000/%s:%s (%s)\n' "$trepo" "$tag" "$tkey"
+        else
+          printf 'oci_push.py --from-registry %s -> mirror zot.lots.svc.cluster.local:5000/%s:%s (%s)\n' "$upstream_ref" "$trepo" "$tag" "$tkey"
         fi
       else
-        printf 'docker buildx build --platform linux/amd64 --provenance=false --target %s -f sandboxes/coding-agents/Dockerfile.addons --output type=oci -> push zot.lots.svc.cluster.local:5000/%s:%s (%s)\n' "$mode" "$trepo" "$tag" "$tkey"
+        printf 'docker buildx build --platform linux/amd64 --provenance=false --target %s -f %s --output type=oci -> push zot.lots.svc.cluster.local:5000/%s:%s (%s)\n' "$mode" "$addons_df_hint" "$trepo" "$tag" "$tkey"
       fi
     done
     printf 'kubectl --context %q -n lots port-forward svc/zot <port>:5000 --address 127.0.0.1\n' "$ctx"
@@ -5967,31 +6264,120 @@ cmd_install_session_image() {
   fi
 
   local session_pinned="" chrome_pinned="" agents_pinned=""
-  local spec mode trepo tkey tar_in digest pinned
+  local spec mode trepo tkey tar_in digest pinned existing_digest chk_rc
   local -a push_args=()
   for spec in "${targets[@]}"; do
     IFS=':' read -r mode trepo tkey <<<"$spec"
-    tar_in="$(_prepare_session_oci_tar "$mode" "${_zot_work_dir}/${mode}.tar" "$tag" "$image_arg" "$no_build" "$trepo")"
-    log "pushing ${trepo}:${tag} into CP Zot (verified TLS zot.lots.svc.cluster.local)"
-    push_args=(
-      --tar "$tar_in"
-      --host 127.0.0.1
-      --port "$local_port"
-      --server-name zot.lots.svc.cluster.local
-      --ca-file "$ca_file"
-      --repo "$trepo"
-      --tag "$tag"
-      --username portal
-      --cred-file "$pw_file"
-    )
-    if (( ! force_session_tag )); then
-      push_args+=(--no-overwrite)
+    digest=""
+
+    if (( skip_if_exists )) && { [[ "$mode" != "base" ]] || [[ -z "$upstream_ref" ]]; }; then
+      chk_rc=0
+      existing_digest="$(_zot_check_exists "$local_port" "$ca_file" "$pw_file" "$trepo" "$tag")" || chk_rc=$?
+      if (( chk_rc == 0 )); then
+        [[ "$existing_digest" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+          die "install-session-image: unexpected existing Zot digest '${existing_digest}' for ${trepo}:${tag}"
+        digest="$existing_digest"
+        log "CP Zot already has ${trepo}:${tag}@${digest}; skipping (--skip-if-exists)"
+      fi
     fi
-    digest="$(python3 "$py_oci_push" "${push_args[@]}")"
+
+    if [[ -z "$digest" ]]; then
+      if [[ "$mode" == "base" && -n "$upstream_ref" ]]; then
+        log "mirroring ${upstream_ref} -> CP Zot ${trepo}:${tag} (zero-Docker stdlib HTTPS)"
+        push_args=(
+          --from-registry "$upstream_ref"
+          --host 127.0.0.1
+          --port "$local_port"
+          --server-name zot.lots.svc.cluster.local
+          --ca-file "$ca_file"
+          --repo "$trepo"
+          --tag "$tag"
+          --username portal
+          --cred-file "$pw_file"
+        )
+        if [[ -n "${OCI_ALLOWED_REALM_HOSTS:-}" ]]; then
+          push_args+=(--allowed-realm-hosts "$OCI_ALLOWED_REALM_HOSTS")
+        fi
+        if [[ -n "${OCI_ALLOWED_BLOB_REDIRECT_HOSTS:-}" ]]; then
+          push_args+=(--allowed-blob-redirect-hosts "$OCI_ALLOWED_BLOB_REDIRECT_HOSTS")
+        fi
+        if (( skip_if_exists )); then
+          push_args+=(--skip-if-exists)
+        elif (( ! force_session_tag )); then
+          push_args+=(--no-overwrite)
+        fi
+        digest="$(python3 "$py_oci_push" "${push_args[@]}")"
+      else
+        if [[ "$mode" != "base" && "$best_effort_addons" == "1" ]]; then
+          if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+            warn "Docker is not available on this host; skipped building local proprietary session addons (${trepo}:${tag})."
+            if (( ! addons_only )); then
+              warn "Golden base image is ready for OSS sessions."
+            fi
+            warn "To install Chrome, claude, and agy addons from a workstation with Docker, run:"
+            warn "  make install-session-addons"
+            break
+          fi
+          if ! _find_addons_dockerfile >/dev/null 2>&1; then
+            warn "Dockerfile.addons not found; skipped building local proprietary session addons. Run 'make install-session-addons' from a checkout containing docker/Dockerfile.addons."
+            break
+          fi
+        fi
+
+        local use_remote_image=0
+        if [[ "$mode" == "base" && -n "$image_arg" && ! -f "$image_arg" ]]; then
+          if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+            use_remote_image=1
+          fi
+        fi
+
+        if (( use_remote_image )); then
+          log "mirroring ${image_arg} -> CP Zot ${trepo}:${tag} (zero-Docker stdlib HTTPS)"
+          push_args=(
+            --from-registry "$image_arg"
+            --host 127.0.0.1
+            --port "$local_port"
+            --server-name zot.lots.svc.cluster.local
+            --ca-file "$ca_file"
+            --repo "$trepo"
+            --tag "$tag"
+            --username portal
+            --cred-file "$pw_file"
+          )
+          if [[ -n "${OCI_ALLOWED_REALM_HOSTS:-}" ]]; then
+            push_args+=(--allowed-realm-hosts "$OCI_ALLOWED_REALM_HOSTS")
+          fi
+          if [[ -n "${OCI_ALLOWED_BLOB_REDIRECT_HOSTS:-}" ]]; then
+            push_args+=(--allowed-blob-redirect-hosts "$OCI_ALLOWED_BLOB_REDIRECT_HOSTS")
+          fi
+        else
+          tar_in="$(_prepare_session_oci_tar "$mode" "${_zot_work_dir}/${mode}.tar" "$tag" "$image_arg" "$no_build" "$trepo")"
+          log "pushing ${trepo}:${tag} into CP Zot (verified TLS zot.lots.svc.cluster.local)"
+          push_args=(
+            --tar "$tar_in"
+            --host 127.0.0.1
+            --port "$local_port"
+            --server-name zot.lots.svc.cluster.local
+            --ca-file "$ca_file"
+            --repo "$trepo"
+            --tag "$tag"
+            --username portal
+            --cred-file "$pw_file"
+          )
+        fi
+        if (( skip_if_exists )); then
+          push_args+=(--skip-if-exists)
+        elif (( ! force_session_tag )); then
+          push_args+=(--no-overwrite)
+        fi
+        digest="$(python3 "$py_oci_push" "${push_args[@]}")"
+      fi
+    fi
+
     [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] ||
       die "install-session-image: unexpected digest '${digest}' pushing ${trepo}:${tag}"
     pinned="zot.lots.svc.cluster.local:5000/${trepo}:${tag}@${digest}"
-    log "pushed ${pinned}"
+    log "ready ${pinned}"
     _upsert_images_env_key "$STATE_DIR/images.env" "$tkey" "$pinned"
     case "$tkey" in
       SESSION_IMAGE) session_pinned="$pinned" ;;
@@ -6001,16 +6387,326 @@ cmd_install_session_image() {
   done
 
   _cleanup_install_session_image
-  _patch_portal_session_images "$ctx" "$session_pinned" "$chrome_pinned" "$agents_pinned"
-  if kubectl --context "$ctx" get namespace agent-sessions >/dev/null 2>&1 && declare -F deploy_session_image_prepull >/dev/null; then
-    (
-      if [[ -n "$session_pinned" ]]; then SESSION_IMAGE="$session_pinned"; fi
-      if [[ -n "$chrome_pinned" ]]; then SESSION_ADDON_CHROME_IMAGE="$chrome_pinned"; fi
-      if [[ -n "$agents_pinned" ]]; then SESSION_ADDON_AGENTS_IMAGE="$agents_pinned"; fi
-      deploy_session_image_prepull "$ctx"
-    )
+  if [[ -n "$session_pinned" || -n "$chrome_pinned" || -n "$agents_pinned" ]]; then
+    _patch_portal_session_images "$ctx" "$session_pinned" "$chrome_pinned" "$agents_pinned"
+    if kubectl --context "$ctx" get namespace agent-sessions >/dev/null 2>&1 && declare -F deploy_session_image_prepull >/dev/null; then
+      (
+        if [[ -n "$session_pinned" ]]; then SESSION_IMAGE="$session_pinned"; fi
+        if [[ -n "$chrome_pinned" ]]; then SESSION_ADDON_CHROME_IMAGE="$chrome_pinned"; fi
+        if [[ -n "$agents_pinned" ]]; then SESSION_ADDON_AGENTS_IMAGE="$agents_pinned"; fi
+        deploy_session_image_prepull "$ctx"
+      )
+    fi
+    log "installed session image(s) into CP Zot and updated $STATE_DIR/images.env + Deployment/portal"
   fi
-  log "installed session image(s) into CP Zot and updated $STATE_DIR/images.env + Deployment/portal"
+}
+
+cmd_build_golden_image() {
+  local dockerfile="./Dockerfile" build_ctx="" repo="" tag="v1" plat="linux/amd64"
+  local ctx="${CP_CONTEXT:-}" no_push=0 force_session_tag=0 dry_run=0
+  while (( $# > 0 )); do
+    case "$1" in
+      --dockerfile)
+        (( $# >= 2 )) && [[ -n "$2" ]] || die "build-golden-image: --dockerfile requires a value"
+        dockerfile="$2"; shift 2 ;;
+      --dockerfile=*)
+        dockerfile="${1#--dockerfile=}"
+        [[ -n "$dockerfile" ]] || die "build-golden-image: --dockerfile requires a value"
+        shift ;;
+      --context)
+        (( $# >= 2 )) && [[ -n "$2" ]] || die "build-golden-image: --context requires a value"
+        build_ctx="$2"; shift 2 ;;
+      --context=*)
+        build_ctx="${1#--context=}"
+        [[ -n "$build_ctx" ]] || die "build-golden-image: --context requires a value"
+        shift ;;
+      --repo)
+        (( $# >= 2 )) && [[ -n "$2" ]] || die "build-golden-image: --repo requires a value"
+        repo="$2"; shift 2 ;;
+      --repo=*)
+        repo="${1#--repo=}"
+        [[ -n "$repo" ]] || die "build-golden-image: --repo requires a value"
+        shift ;;
+      --tag)
+        (( $# >= 2 )) && [[ -n "$2" ]] || die "build-golden-image: --tag requires a value"
+        tag="$2"; shift 2 ;;
+      --tag=*)
+        tag="${1#--tag=}"
+        [[ -n "$tag" ]] || die "build-golden-image: --tag requires a value"
+        shift ;;
+      --platform)
+        (( $# >= 2 )) && [[ -n "$2" ]] || die "build-golden-image: --platform requires a value"
+        plat="$2"; shift 2 ;;
+      --platform=*)
+        plat="${1#--platform=}"
+        [[ -n "$plat" ]] || die "build-golden-image: --platform requires a value"
+        shift ;;
+      --kube-context)
+        (( $# >= 2 )) && [[ -n "$2" ]] || die "build-golden-image: --kube-context requires a value"
+        ctx="$2"; shift 2 ;;
+      --kube-context=*)
+        ctx="${1#--kube-context=}"
+        [[ -n "$ctx" ]] || die "build-golden-image: --kube-context requires a value"
+        shift ;;
+      --no-push) no_push=1; shift ;;
+      --force-session-tag) force_session_tag=1; shift ;;
+      --dry-run) dry_run=1; shift ;;
+      -h|--help) usage; return 0 ;;
+      *) die "build-golden-image: unknown argument: $1" ;;
+    esac
+  done
+
+  [[ -n "$repo" ]] || die "build-golden-image: --repo golden/<name> is required"
+  _validate_golden_repo "build-golden-image" "$repo"
+  validate_session_image_tag "$tag"
+  case "$plat" in
+    linux/amd64|linux/arm64) ;;
+    *) die "build-golden-image: unsupported --platform '${plat}' (must be linux/amd64 or linux/arm64)" ;;
+  esac
+  if [[ -z "$build_ctx" ]]; then
+    build_ctx="$(dirname "$dockerfile")"
+  fi
+  _validate_safe_arg_token "build-golden-image" "--dockerfile" "$dockerfile"
+  _validate_safe_arg_token "build-golden-image" "--context" "$build_ctx"
+  [[ ! -L "$dockerfile" ]] || die "build-golden-image: --dockerfile must not be a symlink: ${dockerfile}"
+  [[ -f "$dockerfile" && -r "$dockerfile" ]] || die "build-golden-image: --dockerfile does not exist or is not readable: ${dockerfile}"
+  [[ ! -L "$build_ctx" ]] || die "build-golden-image: --context must not be a symlink: ${build_ctx}"
+  [[ -d "$build_ctx" ]] || die "build-golden-image: --context directory does not exist: ${build_ctx}"
+  if (( ! no_push )); then
+    [[ -n "$ctx" ]] || die "set CP_CONTEXT or pass --kube-context for build-golden-image"
+    _validate_safe_arg_token "build-golden-image" "--kube-context" "$ctx"
+  fi
+
+  if (( dry_run )); then
+    log "[dry-run] build-golden-image repo=${repo} tag=${tag} platform=${plat} dockerfile=${dockerfile} context=${build_ctx}"
+    if (( no_push )); then
+      printf 'docker buildx build --platform %s --provenance=false -f %q --load -t %s:%s %q\n' "$plat" "$dockerfile" "$repo" "$tag" "$build_ctx"
+    else
+      printf 'docker buildx build --platform %s --provenance=false -f %q --output type=oci %q -> push zot.lots.svc.cluster.local:5000/%s:%s\n' "$plat" "$dockerfile" "$build_ctx" "$repo" "$tag"
+      printf 'kubectl --context %q -n lots port-forward svc/zot <port>:5000 --address 127.0.0.1\n' "$ctx"
+    fi
+    return 0
+  fi
+
+  need_cmd docker
+  if (( no_push )); then
+    log "building local custom golden image ${repo}:${tag} (${plat}) from ${dockerfile}"
+    docker buildx build --platform "$plat" --provenance=false -f "$dockerfile" --load -t "${repo}:${tag}" "$build_ctx" >&2
+    printf '%s:%s\n' "$repo" "$tag"
+    return 0
+  fi
+
+  need_cmd kubectl
+  need_cmd python3
+
+  _zot_pf_pid=""
+  _zot_work_dir="$(umask 077 && mktemp -d)" ||
+    die "build-golden-image: failed to create temp work dir"
+  chmod 700 "$_zot_work_dir"
+  trap '_cleanup_install_session_image' EXIT
+  trap '_cleanup_install_session_image; exit 130' INT
+  trap '_cleanup_install_session_image; exit 143' TERM
+  trap '_cleanup_install_session_image; trap - EXIT INT TERM RETURN' RETURN
+
+  local tar_path="${_zot_work_dir}/golden.tar"
+  log "building custom golden image ${repo}:${tag} (${plat}) from ${dockerfile}"
+  docker buildx build --platform "$plat" --provenance=false -f "$dockerfile" \
+    --output "type=oci,dest=${tar_path}" "$build_ctx" >&2
+
+  local ca_file="${_zot_work_dir}/cp-ca.crt"
+  local pw_file="${_zot_work_dir}/zot-portal.pw"
+  local pf_log="${_zot_work_dir}/port-forward.log"
+  _fetch_cp_zot_ca "$ctx" "$ca_file"
+  _fetch_cp_zot_portal_pw "$ctx" "$pw_file"
+
+  local local_port=""
+  local_port="$(_pick_free_local_port)"
+  kubectl --context "$ctx" -n lots port-forward svc/zot "${local_port}:5000" --address 127.0.0.1 >/dev/null 2>"$pf_log" &
+  _zot_pf_pid="$!"
+  if ! _wait_local_tcp "$local_port" "$_zot_pf_pid"; then
+    local pf_err=""
+    pf_err="$(tr '\n\r' '  ' <"$pf_log" 2>/dev/null || true)"
+    die "build-golden-image: kubectl port-forward svc/zot failed on ${ctx}: ${pf_err:-timed out}"
+  fi
+
+  local -a push_args=(
+    --tar "$tar_path"
+    --host 127.0.0.1
+    --port "$local_port"
+    --server-name zot.lots.svc.cluster.local
+    --ca-file "$ca_file"
+    --repo "$repo"
+    --tag "$tag"
+    --username portal
+    --cred-file "$pw_file"
+  )
+  if (( ! force_session_tag )); then
+    push_args+=(--no-overwrite)
+  fi
+  local digest="" pinned=""
+  digest="$(python3 "$py_oci_push" "${push_args[@]}")"
+  [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+    die "build-golden-image: unexpected digest '${digest}' pushing ${repo}:${tag}"
+  pinned="zot.lots.svc.cluster.local:5000/${repo}:${tag}@${digest}"
+  _cleanup_install_session_image
+  log "pushed custom golden image: ${pinned}"
+  note "Select or promote ${pinned} in Portal Admin -> Golden Images -> Runtime Registry."
+  printf '%s\n' "$pinned"
+}
+
+cmd_publish_session_base() {
+  local tag="${SESSION_IMAGE_TAG:-v9}" image_arg="" force_session_tag=0
+  local no_push=0 skip_login=0 dry_run=0
+  while (( $# > 0 )); do
+    case "$1" in
+      --tag)
+        (( $# >= 2 )) && [[ -n "$2" ]] || die "publish-session-base: --tag requires a value"
+        tag="$2"; shift 2 ;;
+      --tag=*)
+        tag="${1#--tag=}"
+        [[ -n "$tag" ]] || die "publish-session-base: --tag requires a value"
+        shift ;;
+      --image)
+        (( $# >= 2 )) && [[ -n "$2" ]] || die "publish-session-base: --image requires a value"
+        image_arg="$2"; shift 2 ;;
+      --image=*)
+        image_arg="${1#--image=}"
+        [[ -n "$image_arg" ]] || die "publish-session-base: --image requires a value"
+        shift ;;
+      --force-session-tag) force_session_tag=1; shift ;;
+      --no-push) no_push=1; shift ;;
+      --skip-login) skip_login=1; shift ;;
+      --dry-run) dry_run=1; shift ;;
+      -h|--help) usage; return 0 ;;
+      *) die "publish-session-base: unknown argument: $1" ;;
+    esac
+  done
+
+  validate_session_image_tag "$tag"
+  if (( no_push )); then
+    skip_login=1
+  fi
+  if [[ -n "$image_arg" ]]; then
+    _validate_safe_arg_token "publish-session-base" "--image" "$image_arg"
+    if [[ -e "$image_arg" || -L "$image_arg" || "$image_arg" == /* || "$image_arg" == ./* || "$image_arg" == ../* || "$image_arg" == *.tar || "$image_arg" == *.tgz || "$image_arg" == *.tar.gz ]]; then
+      [[ ! -L "$image_arg" ]] || die "publish-session-base: --image tar must not be a symlink: ${image_arg}"
+      [[ -f "$image_arg" && -r "$image_arg" ]] || die "publish-session-base: --image tar does not exist or is not readable: ${image_arg}"
+    else
+      _validate_oci_ref_token "publish-session-base" "--image" "$image_arg"
+    fi
+  fi
+
+  IMAGE_REGISTRY="$(resolve_effective_image_registry)"
+  IMAGE_REGISTRY="${IMAGE_REGISTRY%/}"
+  local repo="${IMAGE_REGISTRY}/session-base"
+  local ref="${repo}:${tag}"
+  _build_registry="$IMAGE_REGISTRY"
+  local oci_source_url=""
+  oci_source_url="$(resolve_oci_source_url)"
+
+  if (( dry_run )); then
+    log "[dry-run] publish-session-base ref=${ref} source=${image_arg:-sandboxes/coding-agents/Dockerfile} oci_source_url=${oci_source_url:-none}"
+    printf 'publish %s -> SESSION_BASE_UPSTREAM_IMAGE in %q\n' "$ref" "$STATE_DIR/images.env"
+    return 0
+  fi
+
+  need_cmd docker
+  ensure_state_dir
+
+  _build_oci_hosts=()
+  _build_forbidden_jwks_tmp=""
+  _build_publish_images_tmp=""
+  _build_relabel_dir=""
+  _build_docker_config_tmp=""
+  _build_isolated_docker_config=0
+  _build_had_docker_config=0
+  _build_prev_docker_config=""
+  _build_no_push="$no_push"
+  trap '_cleanup_cmd_build' EXIT
+  trap '_cleanup_cmd_build; exit 130' INT
+  trap '_cleanup_cmd_build; exit 143' TERM
+  trap '_cleanup_cmd_build; trap - EXIT INT TERM RETURN' RETURN
+
+  if (( ! skip_login )); then
+    _setup_isolated_docker_config
+    oci_login_registries "$IMAGE_REGISTRY"
+  fi
+
+  if [[ -n "$image_arg" ]]; then
+    local src_ref="$image_arg"
+    if [[ ! -L "$image_arg" && -f "$image_arg" ]]; then
+      log "loading ${image_arg} into local Docker daemon"
+      local load_out=""
+      load_out="$(docker load -i "$image_arg")"
+      src_ref="$(printf '%s\n' "$load_out" | awk '/^Loaded image( ID)?:/ { sub(/^Loaded image( ID)?:[[:space:]]*/, ""); print; exit }')"
+      [[ -n "$src_ref" ]] || die "publish-session-base: failed to parse loaded image reference from docker load output"
+    fi
+    _validate_oci_ref_token "publish-session-base" "source image reference" "$src_ref"
+    if ! docker image inspect "$src_ref" >/dev/null 2>&1; then
+      log "pulling ${src_ref} (linux/amd64)"
+      docker pull --platform linux/amd64 "$src_ref" >&2
+    fi
+    local cur_source_label=""
+    cur_source_label="$(docker inspect --format='{{index .Config.Labels "org.opencontainers.image.source"}}' "$src_ref" 2>/dev/null || true)"
+    if [[ -n "$oci_source_url" && "$cur_source_label" != "$oci_source_url" ]]; then
+      local from_ref="$src_ref"
+      if [[ "$from_ref" == sha256:* ]] || [[ "$from_ref" =~ ^[0-9a-f]{12,64}$ ]]; then
+        from_ref="lots-session-base-src:${tag}"
+        docker tag "$src_ref" "$from_ref"
+      fi
+      _build_relabel_dir="$(umask 077 && mktemp -d)" || die "publish-session-base: failed to create temp relabel dir"
+      printf 'FROM %s\n' "$from_ref" >"${_build_relabel_dir}/Dockerfile"
+      log "attaching org.opencontainers.image.source=${oci_source_url} metadata to ${ref} (zero new layers)"
+      local relabel_rc=0
+      docker buildx build --platform linux/amd64 --provenance=false \
+        --label "org.opencontainers.image.source=${oci_source_url}" \
+        --load -t "$ref" "$_build_relabel_dir" >&2 || relabel_rc=$?
+      rm -rf "$_build_relabel_dir"
+      _build_relabel_dir=""
+      (( relabel_rc == 0 )) || die "publish-session-base: failed to attach OCI source label to ${ref}"
+    else
+      docker tag "$src_ref" "$ref"
+    fi
+  else
+    [[ -f "$ROOT/sandboxes/coding-agents/Dockerfile" ]] ||
+      die "sandboxes/coding-agents/Dockerfile not found in ${ROOT}; pass --image <ref-or-tar>"
+    log "building ${ref} (linux/amd64) from $ROOT/sandboxes/coding-agents"
+    local -a bargs=(buildx build --platform linux/amd64 --provenance=false --load -t "$ref")
+    if [[ -n "$oci_source_url" ]]; then
+      bargs+=(--label "org.opencontainers.image.source=${oci_source_url}")
+    fi
+    docker "${bargs[@]}" "$ROOT/sandboxes/coding-agents" >&2
+  fi
+
+  if (( no_push )); then
+    log "--no-push set: locally tagged ${ref}"
+    printf '%s\n' "$ref"
+    return 0
+  fi
+
+  local remote_digest=""
+  remote_digest="$(inspect_remote_manifest_digest "$ref")"
+  if [[ -n "$remote_digest" ]]; then
+    if local_image_has_digest "$ref" "$repo" "$remote_digest"; then
+      log "remote ${ref} already matches local digest ${remote_digest}; skipping push"
+      _upsert_images_env_key "$STATE_DIR/images.env" SESSION_BASE_UPSTREAM_IMAGE "${ref}@${remote_digest}"
+      printf '%s@%s\n' "$ref" "$remote_digest"
+      return 0
+    fi
+    if (( ! force_session_tag )); then
+      die "refusing to overwrite existing ${ref} (remote ${remote_digest}): bump --tag or pass --force-session-tag"
+    fi
+    warn "overwriting existing ${ref} (remote ${remote_digest}) because --force-session-tag was set"
+  fi
+
+  log "pushing ${ref}"
+  docker push "$ref" >&2
+  local pushed_ref="" pinned=""
+  pushed_ref="$(resolve_local_repo_digest "$ref" "$repo")"
+  pinned="${ref}@${pushed_ref##*@}"
+  _upsert_images_env_key "$STATE_DIR/images.env" SESSION_BASE_UPSTREAM_IMAGE "$pinned"
+  log "published ${pinned} and recorded SESSION_BASE_UPSTREAM_IMAGE in $STATE_DIR/images.env"
+  printf '%s\n' "$pinned"
 }
 
 main() {
@@ -6018,7 +6714,9 @@ main() {
   shift || true
   case "$cmd" in
     build) cmd_build "$@" ;;
+    publish-session-base) cmd_publish_session_base "$@" ;;
     install-session-image) cmd_install_session_image "$@" ;;
+    build-golden-image) cmd_build_golden_image "$@" ;;
     install-seaweedfs) cmd_install_seaweedfs "$@" ;;
     uninstall-seaweedfs) cmd_uninstall_seaweedfs "$@" ;;
     install-portal) cmd_install_portal "$@" ;;

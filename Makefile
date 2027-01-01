@@ -21,7 +21,7 @@ SECRET_SETTINGS := COOKIE_SECRET OAUTH_CLIENT_SECRET IMAGE_PULL_PASSWORD CLOUDFL
 $(foreach name,$(SECRET_SETTINGS),$(if $(filter command line,$(origin $(name))),$(error $(name) is a secret: set it in config.env, not on the make command line)))
 
 .PHONY: help \
-	k8s-install-cp control-plane-install control-plane-uninstall install-session-image \
+	k8s-install-cp control-plane-install control-plane-uninstall install-session-image install-session-addons build-golden-image \
 	substrate-install substrate-uninstall taskd-install taskd-uninstall \
 	broker-gateway-install broker-gateway-uninstall broker-install broker-uninstall \
 	stack-install stack-uninstall status backup-drill
@@ -33,7 +33,7 @@ help: ## List the targets
 	  if [[ "$$line" =~ $$pattern ]]; then printf '  %-25s %s\n' "$${BASH_REMATCH[1]}" "$${BASH_REMATCH[2]}"; fi; \
 	done <"$(firstword $(MAKEFILE_LIST))"
 
-k8s-install-cp: ## Install the Lots control plane into any Kubernetes v1.37+ cluster (CP_CONTEXT, PLATFORM_FLAGS optional)
+k8s-install-cp: ## Install the Lots control plane into any Kubernetes v1.37+ cluster and seed CP Zot golden images (CP_CONTEXT, PLATFORM_FLAGS optional)
 	scripts/platform.sh install-cp $(PLATFORM_FLAGS)
 
 control-plane-install: ## Alias for k8s-install-cp (installs the full control plane into CP_CONTEXT)
@@ -42,8 +42,14 @@ control-plane-install: ## Alias for k8s-install-cp (installs the full control pl
 control-plane-uninstall: ## Remove the control plane from CP_CONTEXT
 	scripts/platform.sh uninstall-control-plane
 
-install-session-image: ## Push a prebuilt session image or OCI tar into in-cluster CP Zot (SESSION_IMAGE_FLAGS="--image <ref-or-tar>")
+install-session-image: ## Seed golden session-base and build/push local addons into in-cluster CP Zot (SESSION_IMAGE_FLAGS optional)
 	scripts/platform.sh install-session-image $(SESSION_IMAGE_FLAGS)
+
+install-session-addons: ## Build and push local proprietary Chrome and claude/agy addons into in-cluster CP Zot (SESSION_IMAGE_FLAGS optional)
+	scripts/platform.sh install-session-image --addons-only $(SESSION_IMAGE_FLAGS)
+
+build-golden-image: ## Build a custom golden Dockerfile and push it into in-cluster CP Zot (GOLDEN_IMAGE_FLAGS="--repo golden/<name> ...")
+	scripts/platform.sh build-golden-image $(GOLDEN_IMAGE_FLAGS)
 
 substrate-install: ## Install Agent Substrate on a broker cluster (BROKER_ID defaults to local)
 	scripts/platform.sh install-substrate "$(or $(BROKER_ID),local)"

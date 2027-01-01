@@ -238,10 +238,12 @@ class _ZotClient:
         finally:
             conn.close()
 
-    def upload_blob_stream(self, repo: str, digest: str, size: int, stream: IO[bytes]) -> None:
+    def upload_blob_stream(
+        self, repo: str, digest: str, size: int, stream: IO[bytes], *, skip_exists_check: bool = False
+    ) -> None:
         if isinstance(size, bool) or not isinstance(size, int) or size < 0:
             raise OCIPushError(f"invalid blob upload size: {size!r}")
-        if self.blob_exists(repo, digest):
+        if not skip_exists_check and self.blob_exists(repo, digest):
             return
         conn = self._connect()
         try:
@@ -529,14 +531,21 @@ def _push_docker_save(
 
 def push_tar(
     *, tar_path: str, host: str, port: int, server_name: str, ca_file: str,
-    repo: str, tag: str, username: str, auth_val: str, timeout: float = 120.0, no_overwrite: bool = False,
+    repo: str, tag: str, username: str, auth_val: str, timeout: float = 120.0,
+    no_overwrite: bool = False, skip_if_exists: bool = False,
 ) -> str:
     """Push an OCI layout or docker-save tarball and return its sha256:<digest>."""
+    if skip_if_exists and no_overwrite:
+        raise ValueError("cannot combine --skip-if-exists and --no-overwrite")
     validate_repo(repo)
     validate_tag(tag)
     client = _ZotClient(
         host, port, server_name=server_name, ca_file=ca_file, username=username, auth_val=auth_val, timeout=timeout
     )
+    if skip_if_exists:
+        existing = client.manifest_digest(repo, tag)
+        if existing is not None:
+            return existing
     with tarfile.open(tar_path, "r:*") as tf:
         members = _tar_member_map(tf)
         if "index.json" in members:
@@ -546,9 +555,45 @@ def push_tar(
     raise OCIPushError(f"{tar_path} is neither an OCI layout archive (index.json) nor a docker save archive (manifest.json)")
 
 
+def check_exists(
+    *, host: str, port: int, server_name: str, ca_file: str,
+    repo: str, tag: str, username: str, auth_val: str, timeout: float = 120.0,
+) -> str | None:
+    """Return sha256:<digest> if repo:tag already exists in Zot, else None."""
+    validate_repo(repo)
+    validate_tag(tag)
+    client = _ZotClient(
+        host, port, server_name=server_name, ca_file=ca_file, username=username, auth_val=auth_val, timeout=timeout
+    )
+    return client.manifest_digest(repo, tag)
+
+
+def _read_cred_file(cred_file: str) -> str:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(cred_file, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OCIPushError(f"credential file must be a regular file: {cred_file}")
+        if st.st_size > 65536:
+            raise OCIPushError(f"credential file exceeds 64 KiB: {cred_file}")
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            fd = -1
+            auth_val = fh.read(65537).strip()
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if not auth_val or len(auth_val) > 65536:
+        raise OCIPushError(f"credential file is empty or invalid: {cred_file}")
+    return auth_val
+
+
 def main(argv: Sequence[str] | None = None, *, stdout: IO[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Push an OCI/docker-save tar to CP Zot over verified TLS.")
-    parser.add_argument("--tar", required=True, help="Path to OCI layout or docker-save tarball")
+    parser = argparse.ArgumentParser(description="Push or mirror an OCI image to CP Zot over verified TLS.")
+    src_group = parser.add_mutually_exclusive_group(required=True)
+    src_group.add_argument("--tar", help="Path to OCI layout or docker-save tarball")
+    src_group.add_argument("--from-registry", help="Upstream HTTPS OCI image ref (e.g. ghcr.io/kesokaj/lots-release/session-base:v9@sha256:...)")
+    src_group.add_argument("--check-exists", action="store_true", help="Exit 0 with digest if repo:tag exists in Zot, or exit 2 if absent")
     parser.add_argument("--host", default="127.0.0.1", help="Local port-forward host")
     parser.add_argument("--port", required=True, type=int, help="Local port-forward port")
     parser.add_argument("--server-name", default="zot.lots.svc.cluster.local", help="TLS SNI / cert hostname")
@@ -559,31 +604,64 @@ def main(argv: Sequence[str] | None = None, *, stdout: IO[str] | None = None) ->
     parser.add_argument("--cred-file", required=True, help="File containing Zot Basic auth credential")
     parser.add_argument("--timeout", type=float, default=120.0, help="HTTP socket timeout in seconds")
     parser.add_argument("--no-overwrite", action="store_true", help="Fail closed if tag exists with a different digest")
+    parser.add_argument("--skip-if-exists", action="store_true", help="Return existing digest and exit 0 if repo:tag is already present in Zot")
+    parser.add_argument("--platform", default="linux/amd64", help="Target os/arch when resolving multi-arch index with --from-registry")
+    parser.add_argument("--upstream-ca-file", default=None, help="Optional PEM CA bundle for verifying upstream --from-registry HTTPS TLS")
+    parser.add_argument("--allowed-realm-hosts", default="", help="Optional extra comma-separated OCI_ALLOWED_REALM_HOSTS")
+    parser.add_argument("--allowed-blob-redirect-hosts", default="", help="Optional extra comma-separated OCI_ALLOWED_BLOB_REDIRECT_HOSTS")
     args = parser.parse_args(argv)
 
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    fd = os.open(args.cred_file, flags)
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise OCIPushError(f"credential file must be a regular file: {args.cred_file}")
-        if st.st_size > 65536:
-            raise OCIPushError(f"credential file exceeds 64 KiB: {args.cred_file}")
-        with os.fdopen(fd, "r", encoding="utf-8") as fh:
-            fd = -1
-            auth_val = fh.read(65537).strip()
-    finally:
-        if fd >= 0:
-            os.close(fd)
-    if not auth_val or len(auth_val) > 65536:
-        raise OCIPushError(f"credential file is empty or invalid: {args.cred_file}")
+    if args.skip_if_exists and args.no_overwrite:
+        raise ValueError("cannot combine --skip-if-exists and --no-overwrite")
+    if args.check_exists and (
+        args.skip_if_exists or args.no_overwrite or args.upstream_ca_file is not None
+        or args.allowed_realm_hosts or args.allowed_blob_redirect_hosts
+    ):
+        raise ValueError("--check-exists cannot be combined with push or --from-registry flags")
+    if args.tar and (
+        args.upstream_ca_file is not None or args.allowed_realm_hosts or args.allowed_blob_redirect_hosts
+    ):
+        raise ValueError("--upstream-ca-file and --allowed-*-hosts require --from-registry")
+    if args.upstream_ca_file is not None and not args.upstream_ca_file.strip():
+        raise ValueError("--upstream-ca-file must not be empty")
+
+    auth_val = _read_cred_file(args.cred_file)
+    out = stdout if stdout is not None else sys.stdout
+
+    if args.check_exists:
+        existing = check_exists(
+            host=args.host, port=args.port, server_name=args.server_name, ca_file=args.ca_file,
+            repo=args.repo, tag=args.tag, username=args.username, auth_val=auth_val, timeout=args.timeout,
+        )
+        if existing is None:
+            return 2
+        out.write(existing + "\n")
+        return 0
+
+    if args.from_registry:
+        import oci_remote
+        if "/" not in args.platform:
+            raise ValueError(f"invalid --platform {args.platform!r}: expected os/arch")
+        target_os, target_arch = args.platform.split("/", 1)
+        if not target_os or not target_arch or "/" in target_arch:
+            raise ValueError(f"invalid --platform {args.platform!r}: expected os/arch")
+        digest = oci_remote.copy_from_registry(
+            src_ref=args.from_registry, host=args.host, port=args.port, server_name=args.server_name,
+            ca_file=args.ca_file, dst_repo=args.repo, dst_tag=args.tag, username=args.username, auth_val=auth_val,
+            timeout=args.timeout, no_overwrite=args.no_overwrite, skip_if_exists=args.skip_if_exists,
+            target_os=target_os, target_arch=target_arch,
+            extra_realm_hosts=args.allowed_realm_hosts, extra_blob_hosts=args.allowed_blob_redirect_hosts,
+            upstream_ca_file=args.upstream_ca_file,
+        )
+        out.write(digest + "\n")
+        return 0
 
     digest = push_tar(
         tar_path=args.tar, host=args.host, port=args.port, server_name=args.server_name, ca_file=args.ca_file,
         repo=args.repo, tag=args.tag, username=args.username, auth_val=auth_val,
-        timeout=args.timeout, no_overwrite=args.no_overwrite,
+        timeout=args.timeout, no_overwrite=args.no_overwrite, skip_if_exists=args.skip_if_exists,
     )
-    (stdout if stdout is not None else sys.stdout).write(digest + "\n")
+    out.write(digest + "\n")
     return 0
 
 
