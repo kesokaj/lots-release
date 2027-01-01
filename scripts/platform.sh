@@ -3307,8 +3307,12 @@ install_portal_stack() {
     settings_args+=(--from-literal="SESSION_IMAGE_REGISTRY=${effective_session_image_registry}")
   fi
   if [[ -z "${SESSION_IMAGE:-}" ]]; then
-    SESSION_IMAGE="${effective_session_image_registry:-$DEFAULT_SESSION_IMAGE_REGISTRY}/session-base:${SESSION_IMAGE_TAG:-v9}"
-    warn "SESSION_IMAGE is unset; defaulting to ${SESSION_IMAGE}. Run 'make install-session-image' after installing the control plane to populate CP Zot."
+    if is_in_cluster_zot_registry "${effective_session_image_registry:-$DEFAULT_SESSION_IMAGE_REGISTRY}"; then
+      warn "SESSION_IMAGE is unset; Portal will boot in pre-session-image mode until 'make install-session-image' populates CP Zot (${effective_session_image_registry:-$DEFAULT_SESSION_IMAGE_REGISTRY})."
+    else
+      SESSION_IMAGE="${effective_session_image_registry:-$DEFAULT_SESSION_IMAGE_REGISTRY}/session-base:${SESSION_IMAGE_TAG:-v9}"
+      warn "SESSION_IMAGE is unset; defaulting to ${SESSION_IMAGE}. Set SESSION_IMAGE to a digest-pinned reference or run 'make install-session-image'."
+    fi
   fi
   if [[ -n "${LOTS_AGENT_IMAGE:-}" ]]; then
     settings_args+=(--from-literal="LOTS_AGENT_IMAGE=${LOTS_AGENT_IMAGE}")
