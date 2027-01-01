@@ -3314,6 +3314,9 @@ install_portal_stack() {
       warn "SESSION_IMAGE is unset; defaulting to ${SESSION_IMAGE}. Set SESSION_IMAGE to a digest-pinned reference or run 'make install-session-image'."
     fi
   fi
+  if [[ -n "${SESSION_IMAGE:-}" ]]; then
+    settings_args+=(--from-literal="SESSION_IMAGE=${SESSION_IMAGE}")
+  fi
   if [[ -n "${LOTS_AGENT_IMAGE:-}" ]]; then
     settings_args+=(--from-literal="LOTS_AGENT_IMAGE=${LOTS_AGENT_IMAGE}")
   fi
@@ -3386,8 +3389,8 @@ install_portal_stack() {
   kubectl --context "$CP_CONTEXT" apply -k "$ROOT/k8s/control-plane/builders"
 
   log "applying model-gateway, portal, lots-updater, ssh-gateway, kube-gateway, git-gateway, build-gateway, internal-proxy, and cred-provider manifests"
-  export PORTAL_IMAGE MODEL_GATEWAY_IMAGE SSH_GATEWAY_IMAGE KUBE_GATEWAY_IMAGE GIT_GATEWAY_IMAGE BUILD_GATEWAY_IMAGE INTERNAL_PROXY_IMAGE CRED_PROVIDER_IMAGE LOTS_UPDATER_IMAGE BUILDKIT_IMAGE SESSION_IMAGE PROJECT_ID SESSION_BUDGET_USD DEFAULT_IMAGE_VISIBILITY
-  local -a portal_render_vars=(PORTAL_IMAGE SESSION_IMAGE DEFAULT_IMAGE_VISIBILITY)
+  export PORTAL_IMAGE MODEL_GATEWAY_IMAGE SSH_GATEWAY_IMAGE KUBE_GATEWAY_IMAGE GIT_GATEWAY_IMAGE BUILD_GATEWAY_IMAGE INTERNAL_PROXY_IMAGE CRED_PROVIDER_IMAGE LOTS_UPDATER_IMAGE BUILDKIT_IMAGE PROJECT_ID SESSION_BUDGET_USD DEFAULT_IMAGE_VISIBILITY
+  local -a portal_render_vars=(PORTAL_IMAGE DEFAULT_IMAGE_VISIBILITY)
   if [[ -n "${LOTS_RUNNER_VOLUME_IMAGE:-}" ]]; then
     export LOTS_RUNNER_VOLUME_IMAGE
     portal_render_vars+=(LOTS_RUNNER_VOLUME_IMAGE)
@@ -5814,7 +5817,7 @@ _prepare_session_oci_tar() {
 
 _patch_portal_session_images() {
   local ctx="$1" session_img="$2" chrome_img="$3" agents_img="$4"
-  local cm_patch="" deploy_patch=""
+  local cm_patch=""
   cm_patch="$(python3 - "$session_img" "$chrome_img" "$agents_img" <<'PY'
 import json, sys
 s_img, c_img, a_img = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -5830,20 +5833,8 @@ PY
 )"
   log "patching ConfigMap/portal-settings in namespace lots (${ctx})"
   kubectl --context "$ctx" -n lots patch configmap portal-settings --type merge -p "$cm_patch"
-  if [[ -n "$session_img" ]]; then
-    deploy_patch="$(python3 - "$session_img" <<'PY'
-import json, sys
-env_entry = {"name": "SESSION_IMAGE", "value": sys.argv[1]}
-pod_spec = {"containers": [{"name": "portal", "env": [env_entry]}]}
-print(json.dumps({"spec": {"template": {"spec": pod_spec}}}))
-PY
-)"
-    log "patching Deployment/portal SESSION_IMAGE (${ctx})"
-    kubectl --context "$ctx" -n lots patch deployment portal --type strategic -p "$deploy_patch"
-  else
-    log "restarting Deployment/portal to pick up updated addon references (${ctx})"
-    kubectl --context "$ctx" -n lots rollout restart deployment/portal
-  fi
+  log "restarting Deployment/portal to pick up updated session image settings (${ctx})"
+  kubectl --context "$ctx" -n lots rollout restart deployment/portal
   log "waiting for Deployment/portal rollout (${ctx})"
   kubectl --context "$ctx" -n lots rollout status deployment/portal --timeout=180s
 }

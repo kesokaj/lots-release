@@ -209,7 +209,11 @@ spec:
         - name: PORTAL_IMAGE
           value: ${PORTAL_IMAGE}
         - name: SESSION_IMAGE
-          value: ${SESSION_IMAGE}
+          valueFrom:
+            configMapKeyRef:
+              name: portal-settings
+              key: SESSION_IMAGE
+              optional: true
         - name: IMAGE_REGISTRY
           valueFrom:
             configMapKeyRef:
