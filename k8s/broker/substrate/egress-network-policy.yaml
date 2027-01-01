@@ -1,0 +1,132 @@
+# Strict Cilium/Dataplane-V2 egress isolation for Agent Substrate atenet-egress.
+# Paired with per-actor Substrate ModeEgressOnly EgressPolicy, this policy
+# enforces RFC 1918, CGNAT, loopback, and IPv4/IPv6 cloud metadata isolation
+# for all sandbox egress modes including Egress Only.
+# Permits ONLY DNS, Substrate control-plane & local credential providers,
+# broker-local OTel collector (otel-system), broker-gateway-sandbox
+# (8088 portal-sandbox, 8080 model-gateway, 8082 git-gateway, 8083 build-gateway,
+# 4318 otel, 50051 cred-provider), broker-local internal-proxy (8087), and
+# public Internet HTTP/HTTPS (80/443). Retires all direct atenet-egress -> lots/*
+# rules (ADR-014). Blocks seaweedfs:8333, zot:5000, broker-gateway:8443,
+# taskd:8080, all RFC 1918, CGNAT, link-local, 169.254.169.254 and
+# fd20:ce::254 metadata, loopback, and IPv6 ULA.
+# Note: ::ffff:0:0/96 is omitted here because Kubernetes NetworkPolicy CIDR
+# validation rejects IPv4-mapped IPv6; atenet-egress Envoy's
+# egress_public_dns_cache and ServerNameInput matcher enforce cluster-DNS SNI,
+# ate-api-server:443, RFC 1918, CGNAT, ULA, and IPv4-mapped IPv6 isolation on
+# TLS egress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: atenet-egress-isolation
+  namespace: ate-system
+spec:
+  podSelector:
+    matchLabels:
+      app: atenet-egress
+  policyTypes: [Egress]
+  egress:
+  # Cluster DNS (kube-system/kube-dns).
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  # Substrate API server in ate-system.
+  - to:
+    - podSelector:
+        matchLabels:
+          app: ate-api-server
+    ports:
+    - protocol: TCP
+      port: 443
+  # Substrate k8s-credential-provider in ate-system.
+  - to:
+    - podSelector:
+        matchLabels:
+          app: k8s-credential-provider
+    ports:
+    - protocol: TCP
+      port: 50051
+  # Broker-local OTel collector in otel-system.
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: otel-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: otel-collector
+    ports:
+    - protocol: TCP
+      port: 4317
+    - protocol: TCP
+      port: 4318
+  # Broker-local broker-gateway-sandbox ClusterIP listeners ONLY
+  # (8088 sandbox-portal, 8080 model-gateway, 8082 git-gateway, 8083 build-gateway,
+  # 4318 otel, 50051 cred-provider; :8443 admin/control, :8333 S3, :5000 Zot blocked).
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: broker-gateway
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: broker-gateway
+    ports:
+    - protocol: TCP
+      port: 8088
+    - protocol: TCP
+      port: 8080
+    - protocol: TCP
+      port: 8082
+    - protocol: TCP
+      port: 8083
+    - protocol: TCP
+      port: 4318
+    - protocol: TCP
+      port: 50051
+  # Broker-local internal-proxy h2c tunnel proxy (8087; Internal mode only via Substrate EgressPolicy).
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: broker-gateway
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: internal-proxy
+    ports:
+    - protocol: TCP
+      port: 8087
+  # Public Internet HTTP/HTTPS (80/443) only; excludes private, CGNAT,
+  # link-local/metadata, loopback, reserved, multicast, and IPv6 ULA ranges.
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 100.64.0.0/10
+        - 169.254.0.0/16
+        - 127.0.0.0/8
+        - 0.0.0.0/8
+        - 224.0.0.0/4
+        - 240.0.0.0/4
+    - ipBlock:
+        cidr: "::/0"
+        except:
+        - "::1/128"
+        - "fc00::/7"
+        - "fe80::/10"
+        - "ff00::/8"
+        - "fd20:ce::254/128"
+    ports:
+    - protocol: TCP
+      port: 80
+    - protocol: TCP
+      port: 443

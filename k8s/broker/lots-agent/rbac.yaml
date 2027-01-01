@@ -1,0 +1,280 @@
+# Scoped single-apply RBAC for lots-agent (ADR-020 section 5, D10 A2).
+# Grants explicit API groups, resources, and verbs only (zero wildcards).
+# Accepted ADR-020 D10 A2 trust-boundary trade-off: because this single-apply
+# ClusterRole grants cluster-wide access to secrets, namespaces, workloads,
+# RBAC, admission webhooks, and CRDs (shared by the standing agent and
+# --mode=install-job), it is effectively cluster-admin-equivalent on the target
+# cluster. Mitigated by Pod Security restricted on namespace lots-agent
+# (non-root UID 65532, read-only rootfs, drop ALL capabilities, RuntimeDefault
+# seccomp), zero-ingress minimal-egress NetworkPolicy, and ES256-signed
+# install/uninstall specs verified against pinned Portal JWKS.
+# Stays read-only probe until an admin explicitly triggers remote install with
+# an ES256-signed install spec verified against pinned Portal JWKS.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: lots-agent
+  namespace: lots-agent
+  labels:
+    app.kubernetes.io/name: lots-agent
+    app.kubernetes.io/part-of: lots
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: lots-agent
+  labels:
+    app.kubernetes.io/name: lots-agent
+    app.kubernetes.io/part-of: lots
+rules:
+- apiGroups: [""]
+  resources: [nodes]
+  verbs: [get, list, watch, patch]
+- apiGroups: [""]
+  resources: [nodes/metrics, nodes/proxy, nodes/stats, events, endpoints, replicationcontrollers]
+  verbs: [get, list, watch]
+- apiGroups: [""]
+  resources: [namespaces, serviceaccounts, configmaps, secrets, services, pods, persistentvolumeclaims, resourcequotas]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [""]
+  resources: [pods/log]
+  verbs: [get]
+- apiGroups: [""]
+  resources: [pods/status]
+  verbs: [get, patch]
+- apiGroups: [apps]
+  resources: [deployments, daemonsets, statefulsets, replicasets]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [batch]
+  resources: [jobs]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [batch]
+  resources: [cronjobs]
+  verbs: [get, list, watch]
+- apiGroups: [autoscaling]
+  resources: [horizontalpodautoscalers]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [policy]
+  resources: [poddisruptionbudgets]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [storage.k8s.io]
+  resources: [storageclasses]
+  verbs: [get, list, watch]
+- apiGroups: [discovery.k8s.io]
+  resources: [endpointslices]
+  verbs: [get, list, watch]
+- apiGroups: [events.k8s.io]
+  resources: [events]
+  verbs: [create, patch]
+- apiGroups: [networking.k8s.io]
+  resources: [ingresses]
+  verbs: [get, list, watch]
+- apiGroups: [networking.k8s.io]
+  resources: [networkpolicies, servicecidrs]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [cilium.io]
+  resources: [ciliumnetworkpolicies]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [rbac.authorization.k8s.io]
+  resources: [roles, rolebindings, clusterroles, clusterrolebindings]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [apiextensions.k8s.io]
+  resources: [customresourcedefinitions]
+  verbs: [get, list, watch, create, update, patch]
+- apiGroups: [apiextensions.k8s.io]
+  resources: [customresourcedefinitions]
+  resourceNames:
+  - tasks.tasks.lots.dev
+  - workspaces.tasks.lots.dev
+  - egressgateways.tasks.lots.dev
+  - ingressgateways.tasks.lots.dev
+  verbs: [delete]
+- apiGroups: [admissionregistration.k8s.io]
+  resources: [validatingwebhookconfigurations, validatingadmissionpolicies, validatingadmissionpolicybindings]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [admissionregistration.k8s.io]
+  resources: [mutatingwebhookconfigurations]
+  verbs: [create]
+- apiGroups: [admissionregistration.k8s.io]
+  resources: [mutatingwebhookconfigurations]
+  resourceNames: [lots-broker-worker-pod-mutator]
+  verbs: [get, update, patch, delete]
+- apiGroups: [certificates.k8s.io]
+  resources: [podcertificaterequests, clustertrustbundles]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [certificates.k8s.io]
+  resources: [podcertificaterequests/status]
+  verbs: [update]
+- apiGroups: [certificates.k8s.io]
+  resources: [signers]
+  verbs: [attest, sign]
+- apiGroups: [coordination.k8s.io]
+  resources: [leases]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [monitoring.googleapis.com]
+  resources: [podmonitorings]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [metrics.k8s.io]
+  resources: [nodes, pods]
+  verbs: [get, list]
+- apiGroups: [ate.dev]
+  resources: [workerpools, sandboxconfigs]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [ate.dev]
+  resources: [csidriverconfigs]
+  verbs: [get, list, watch]
+- apiGroups: [ate.dev]
+  resources: [workerpools/finalizers]
+  verbs: [update]
+- apiGroups: [ate.dev]
+  resources: [workerpools/status]
+  verbs: [get, patch, update]
+- apiGroups: [substrate.ate.dev]
+  resources: [actortemplates, gateways, imageprofiles, workerpools]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [tasks.lots.dev]
+  resources:
+  - tasks
+  - tasks/status
+  - workspaces
+  - workspaces/status
+  - egressgateways
+  - egressgateways/status
+  - ingressgateways
+  - ingressgateways/status
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [""]
+  resources: [users]
+  resourceNames: [lots-admin]
+  verbs: [impersonate]
+- apiGroups: [""]
+  resources: [groups]
+  resourceNames: ["lots:k8s-admin", "lots:k8s-readonly"]
+  verbs: [impersonate]
+- apiGroups: [authentication.k8s.io]
+  resources: [userextras/lots-email]
+  verbs: [impersonate]
+- nonResourceURLs: ["/metrics"]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: lots-agent
+  labels:
+    app.kubernetes.io/name: lots-agent
+    app.kubernetes.io/part-of: lots
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: lots-agent
+subjects:
+- kind: ServiceAccount
+  name: lots-agent
+  namespace: lots-agent
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: lots-k8s-admin
+  labels:
+    app.kubernetes.io/name: lots-agent
+    app.kubernetes.io/part-of: lots
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+- kind: Group
+  name: "lots:k8s-admin"
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: lots-k8s-readonly
+  labels:
+    app.kubernetes.io/name: lots-agent
+    app.kubernetes.io/part-of: lots
+rules:
+- apiGroups: [""]
+  resources:
+  - pods
+  - pods/log
+  - pods/status
+  - services
+  - endpoints
+  - configmaps
+  - namespaces
+  - nodes
+  - events
+  - persistentvolumeclaims
+  - persistentvolumes
+  - serviceaccounts
+  - replicationcontrollers
+  - resourcequotas
+  - limitranges
+  verbs: [get, list, watch]
+- apiGroups: [apps]
+  resources: [deployments, daemonsets, statefulsets, replicasets]
+  verbs: [get, list, watch]
+- apiGroups: [batch]
+  resources: [jobs, cronjobs]
+  verbs: [get, list, watch]
+- apiGroups: [autoscaling]
+  resources: [horizontalpodautoscalers]
+  verbs: [get, list, watch]
+- apiGroups: [policy]
+  resources: [poddisruptionbudgets]
+  verbs: [get, list, watch]
+- apiGroups: [networking.k8s.io]
+  resources: [ingresses, networkpolicies, servicecidrs]
+  verbs: [get, list, watch]
+- apiGroups: [discovery.k8s.io]
+  resources: [endpointslices]
+  verbs: [get, list, watch]
+- apiGroups: [storage.k8s.io]
+  resources: [storageclasses]
+  verbs: [get, list, watch]
+- apiGroups: [coordination.k8s.io]
+  resources: [leases]
+  verbs: [get, list, watch]
+- apiGroups: [certificates.k8s.io]
+  resources: [podcertificaterequests, clustertrustbundles]
+  verbs: [get, list, watch]
+- apiGroups: [events.k8s.io]
+  resources: [events]
+  verbs: [get, list, watch]
+- apiGroups: [apiextensions.k8s.io]
+  resources: [customresourcedefinitions]
+  verbs: [get, list, watch]
+- apiGroups: [ate.dev]
+  resources: [workerpools, sandboxconfigs, csidriverconfigs, workerpools/status]
+  verbs: [get, list, watch]
+- apiGroups: [substrate.ate.dev]
+  resources: [actortemplates, gateways, imageprofiles, workerpools]
+  verbs: [get, list, watch]
+- apiGroups: [tasks.lots.dev]
+  resources: [tasks, workspaces, egressgateways, ingressgateways]
+  verbs: [get, list, watch]
+- apiGroups: [metrics.k8s.io]
+  resources: [nodes, pods]
+  verbs: [get, list, watch]
+- nonResourceURLs: ["/api", "/api/*", "/apis", "/apis/*", "/version", "/openapi", "/openapi/*", "/healthz", "/livez", "/readyz"]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: lots-k8s-readonly
+  labels:
+    app.kubernetes.io/name: lots-agent
+    app.kubernetes.io/part-of: lots
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: lots-k8s-readonly
+subjects:
+- kind: Group
+  name: "lots:k8s-readonly"
+  apiGroup: rbac.authorization.k8s.io

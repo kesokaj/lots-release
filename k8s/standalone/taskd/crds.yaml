@@ -1,0 +1,232 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: tasks.tasks.lots.dev
+spec:
+  group: tasks.lots.dev
+  names:
+    kind: Task
+    listKind: TaskList
+    plural: tasks
+    singular: task
+    shortNames:
+    - tsk
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Phase
+      type: string
+      jsonPath: .status.phase
+    - name: Actor
+      type: string
+      jsonPath: .status.actorRef.name
+    - name: Worker
+      type: string
+      jsonPath: .status.worker
+    - name: Image
+      type: string
+      jsonPath: .spec.image
+      priority: 1
+    - name: Age
+      type: date
+      jsonPath: .metadata.creationTimestamp
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+            properties:
+              image:
+                type: string
+              command:
+                type: array
+                items:
+                  type: string
+              args:
+                type: array
+                items:
+                  type: string
+              egressGateway:
+                type: string
+              ingressGateway:
+                type: string
+              sandbox:
+                type: string
+              fidelity:
+                type: string
+              exposedPort:
+                type: integer
+              paused:
+                type: boolean
+              debug:
+                type: boolean
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+            properties:
+              phase:
+                type: string
+              actorUid:
+                type: string
+              actorState:
+                type: string
+              worker:
+                type: string
+              workerPool:
+                type: string
+              node:
+                type: string
+              snapshotUri:
+                type: string
+              sourceTag:
+                type: string
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: workspaces.tasks.lots.dev
+spec:
+  group: tasks.lots.dev
+  names:
+    kind: Workspace
+    listKind: WorkspaceList
+    plural: workspaces
+    singular: workspace
+    shortNames:
+    - ws
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Phase
+      type: string
+      jsonPath: .status.phase
+    - name: Tag
+      type: string
+      jsonPath: .status.tagName
+    - name: Age
+      type: date
+      jsonPath: .metadata.creationTimestamp
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+            properties:
+              image:
+                type: string
+              egressGateway:
+                type: string
+              fidelity:
+                type: string
+              sandbox:
+                type: string
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+            properties:
+              phase:
+                type: string
+              tagName:
+                type: string
+              contentHash:
+                type: string
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: egressgateways.tasks.lots.dev
+spec:
+  group: tasks.lots.dev
+  names:
+    kind: EgressGateway
+    listKind: EgressGatewayList
+    plural: egressgateways
+    singular: egressgateway
+    shortNames:
+    - egw
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Age
+      type: date
+      jsonPath: .metadata.creationTimestamp
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+            properties:
+              rules:
+                type: array
+                items:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: ingressgateways.tasks.lots.dev
+spec:
+  group: tasks.lots.dev
+  names:
+    kind: IngressGateway
+    listKind: IngressGatewayList
+    plural: ingressgateways
+    singular: ingressgateway
+    shortNames:
+    - igw
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Age
+      type: date
+      jsonPath: .metadata.creationTimestamp
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+            properties:
+              ports:
+                type: array
+                items:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+              hosts:
+                type: array
+                items:
+                  type: string
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true

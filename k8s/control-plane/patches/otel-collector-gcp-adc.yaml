@@ -1,0 +1,19 @@
+# Strategic-merge patch mounting Secret/model-gateway-gcp-adc into
+# deploy/otel-collector for additive GCP Cloud Telemetry copy (non-WI mode).
+spec:
+  template:
+    spec:
+      volumes:
+      - name: gcp-adc
+        secret:
+          secretName: model-gateway-gcp-adc
+          defaultMode: 288
+      containers:
+      - name: otel-collector
+        env:
+        - name: GOOGLE_APPLICATION_CREDENTIALS
+          value: /var/run/secrets/gcp/adc.json
+        volumeMounts:
+        - name: gcp-adc
+          mountPath: /var/run/secrets/gcp
+          readOnly: true

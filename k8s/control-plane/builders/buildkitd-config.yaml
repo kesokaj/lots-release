@@ -1,0 +1,14 @@
+# Plain-HTTP registry configuration for the in-cluster Zot registry proxy
+# (resolved via pod hostAliases -> Service/build-gateway-registry:5000).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: buildkitd-config
+  namespace: lots-builders
+  labels:
+    app.kubernetes.io/name: buildkit
+    app.kubernetes.io/component: config
+data:
+  buildkitd.toml: |
+    [registry."zot.lots.svc.cluster.local:5000"]
+      http = true

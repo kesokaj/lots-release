@@ -1,0 +1,13 @@
+# Strategic-merge patch removing valueFrom S3 credential env vars left by a
+# prior s3-patch.yaml.tmpl run so ate-setup's strategic-merge apply never
+# hits a value vs valueFrom conflict on re-run.
+spec:
+  template:
+    spec:
+      initContainers:
+      - name: objectstore-plugin
+        env:
+        - name: AWS_ACCESS_KEY_ID
+          $patch: delete
+        - name: AWS_SECRET_ACCESS_KEY
+          $patch: delete

@@ -1,0 +1,95 @@
+# Control Plane PodCertificateRequest v1 signer (ADR-028).
+# Runs portal in -mode=podcert-signer as a single-replica isolated workload
+# holding only Secret/lots-cp-pki-ca (projected read-only 0440, optional: false)
+# with zero Portal DB, SeaweedFS, OIDC, or broker secrets mounted.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lots-podcert-signer
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: lots-podcert-signer
+    app.kubernetes.io/part-of: lots
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: lots-podcert-signer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: lots-podcert-signer
+        app.kubernetes.io/part-of: lots
+    spec:
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      serviceAccountName: lots-podcert-signer
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: lots-podcert-signer
+        image: ${PORTAL_IMAGE}
+        args:
+        - -mode=podcert-signer
+        ports:
+        - name: health
+          containerPort: 8085
+          protocol: TCP
+        env:
+        - name: CP_PKI_CA_CERT_FILE
+          value: /etc/lots-cp-pki-ca/ca.crt
+        - name: CP_PKI_CA_KEY_FILE
+          value: /etc/lots-cp-pki-ca/ca.key
+        - name: CP_PKI_SIGNER_NAME
+          value: cp.podcert.lots.dev/identity
+        - name: CP_PKI_CTB_NAME
+          value: cp.podcert.lots.dev:identity:live
+        - name: CP_PKI_LEAF_TTL
+          value: 168h
+        - name: CP_PKI_HEALTH_ADDR
+          value: ":8085"
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: health
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          periodSeconds: 10
+          failureThreshold: 6
+        resources:
+          requests:
+            cpu: 25m
+            memory: 48Mi
+          limits:
+            memory: 192Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: lots-cp-pki-ca
+          mountPath: /etc/lots-cp-pki-ca
+          readOnly: true
+      volumes:
+      - name: lots-cp-pki-ca
+        projected:
+          defaultMode: 0440
+          sources:
+          - secret:
+              name: lots-cp-pki-ca
+              optional: false

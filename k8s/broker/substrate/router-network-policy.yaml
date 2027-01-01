@@ -1,0 +1,43 @@
+# Restrict Substrate atenet-router ingress inside each sandbox broker cluster
+# to ONLY broker-gateway (actor HTTP/WebSocket, TLS CONNECT 8444, and statusz)
+# and taskd (workspace readiness & task init). Plaintext CONNECT (8081)
+# remains closed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: atenet-router-ingress
+  namespace: ate-system
+spec:
+  podSelector:
+    matchLabels:
+      app: atenet-router
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: broker-gateway
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: broker-gateway
+    ports:
+    - protocol: TCP
+      port: 8443
+    - protocol: TCP
+      port: 8444
+    - protocol: TCP
+      port: 8080
+    - protocol: TCP
+      port: 4040
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: taskd
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: taskd
+    ports:
+    - protocol: TCP
+      port: 8443
+    - protocol: TCP
+      port: 8080

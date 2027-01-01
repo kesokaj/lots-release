@@ -1,0 +1,10 @@
+# Strategic-merge patch template enabling OTLP trace export on
+# deploy/broker-gateway. Rendered by scripts/lib/k8s_helpers.py render-template.
+spec:
+  template:
+    spec:
+      containers:
+      - name: broker-gateway
+        env:
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: "${BROKER_GATEWAY_OTLP_ENDPOINT}"

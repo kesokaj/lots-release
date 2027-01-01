@@ -1,0 +1,16 @@
+# Strategic-merge patch pinning StatefulSet/caddy onto the node labeled
+# lots.dev/ingress=true when --ingress-external-ip is enabled (M19), ensuring
+# Service/caddy (externalTrafficPolicy: Local) routes externalIPs traffic
+# directly to caddy-0 without cross-node drops or SNAT. Kept separate from
+# caddy-vm-externalip.yaml.tmpl because that Service patch is shared with
+# svc/ssh-gateway.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: caddy
+  namespace: lots
+spec:
+  template:
+    spec:
+      nodeSelector:
+        lots.dev/ingress: "true"

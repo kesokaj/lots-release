@@ -1,0 +1,488 @@
+# Single central PostgreSQL 18 server for Lots (ADR-010, ADR-016, ADR-019, ADR-030).
+# Hosts the portal logical database plus optional per-broker ate_<bid>
+# logical databases. Runs non-root under Pod Security restricted with
+# least-privilege roles: portal_migrate (schema owner), portal_app (DML only),
+# model_gateway_app (mg_* DML only), portal_backup (read-only pg_dump), and
+# portal_db_admin (non-superuser CREATEDB CREATEROLE for per-broker DBs).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: portal-postgres
+  namespace: lots
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: portal-postgres-hba
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: portal-postgres
+data:
+  pg_hba.conf: |
+    local   all             all                                     trust
+    hostssl all             all             all                     scram-sha-256
+    hostnossl all           all             all                     reject
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: portal-postgres-init
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: portal-postgres
+data:
+  01-init-roles.sh: |
+    #!/usr/bin/env bash
+    set -euo pipefail
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<'SQL'
+    SET password_encryption TO 'scram-sha-256';
+    ALTER SYSTEM SET password_encryption TO 'scram-sha-256';
+    DO $$
+    DECLARE
+      migrate_pw  text := trim(both E'\r\n' FROM pg_read_file('/var/run/secrets/portal-postgres-auth/migrate_password'));
+      app_pw      text := trim(both E'\r\n' FROM pg_read_file('/var/run/secrets/portal-postgres-auth/app_password'));
+      backup_pw   text := trim(both E'\r\n' FROM pg_read_file('/var/run/secrets/portal-postgres-auth/backup_password'));
+      mg_app_pw   text;
+      db_admin_pw text;
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'portal_migrate') THEN
+        EXECUTE format('CREATE ROLE portal_migrate LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L', migrate_pw);
+      ELSE
+        EXECUTE format('ALTER ROLE portal_migrate WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L', migrate_pw);
+      END IF;
+
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'portal_app') THEN
+        EXECUTE format('CREATE ROLE portal_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L', app_pw);
+      ELSE
+        EXECUTE format('ALTER ROLE portal_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L', app_pw);
+      END IF;
+
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'portal_backup') THEN
+        EXECUTE format('CREATE ROLE portal_backup LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L', backup_pw);
+      ELSE
+        EXECUTE format('ALTER ROLE portal_backup WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L', backup_pw);
+      END IF;
+
+      IF (pg_stat_file('/var/run/secrets/portal-postgres-auth/mg_app_password', true)).size IS NOT NULL THEN
+        mg_app_pw := trim(both E'\r\n' FROM pg_read_file('/var/run/secrets/portal-postgres-auth/mg_app_password'));
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'model_gateway_app') THEN
+          EXECUTE format('CREATE ROLE model_gateway_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L', mg_app_pw);
+        ELSE
+          EXECUTE format('ALTER ROLE model_gateway_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L', mg_app_pw);
+        END IF;
+      END IF;
+
+      IF (pg_stat_file('/var/run/secrets/portal-postgres-auth/db_admin_password', true)).size IS NOT NULL THEN
+        db_admin_pw := trim(both E'\r\n' FROM pg_read_file('/var/run/secrets/portal-postgres-auth/db_admin_password'));
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'portal_db_admin') THEN
+          EXECUTE format('CREATE ROLE portal_db_admin LOGIN NOSUPERUSER CREATEDB CREATEROLE NOBYPASSRLS NOREPLICATION NOINHERIT CONNECTION LIMIT 8 PASSWORD %L', db_admin_pw);
+        ELSE
+          EXECUTE format('ALTER ROLE portal_db_admin WITH LOGIN NOSUPERUSER CREATEDB CREATEROLE NOBYPASSRLS NOREPLICATION NOINHERIT CONNECTION LIMIT 8 PASSWORD %L', db_admin_pw);
+        END IF;
+      END IF;
+    END
+    $$;
+
+    ALTER DATABASE portal OWNER TO portal_migrate;
+    ALTER SCHEMA public OWNER TO portal_migrate;
+    REVOKE CONNECT, TEMPORARY ON DATABASE portal FROM PUBLIC;
+    REVOKE CONNECT, TEMPORARY ON DATABASE postgres FROM PUBLIC;
+    REVOKE CONNECT, TEMPORARY ON DATABASE template1 FROM PUBLIC;
+    REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+    REVOKE CREATE ON SCHEMA public FROM portal_app, portal_backup;
+    GRANT CONNECT ON DATABASE portal TO portal_migrate, portal_app, portal_backup;
+    GRANT USAGE ON SCHEMA public TO portal_app, portal_backup;
+
+    DO $$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'model_gateway_app') THEN
+        REVOKE CREATE ON SCHEMA public FROM model_gateway_app;
+        GRANT CONNECT ON DATABASE portal TO model_gateway_app;
+        GRANT USAGE ON SCHEMA public TO model_gateway_app;
+      END IF;
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'portal_db_admin') THEN
+        GRANT CONNECT ON DATABASE postgres TO portal_db_admin;
+      END IF;
+    END
+    $$;
+    SQL
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: portal-postgres
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: portal-postgres
+spec:
+  serviceName: portal-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: portal-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: portal-postgres
+    spec:
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            preference:
+              matchExpressions:
+              - key: lots.dev/cp-role
+                operator: In
+                values: ["core"]
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      serviceAccountName: portal-postgres
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+      # Fail closed before postgres starts if the PVC still holds a legacy PG
+      # data directory (e.g. PG 17 under <pvc>/pgdata/PG_VERSION, <pvc>/data,
+      # <pvc>/PG_VERSION, or a sibling <pvc>/*/docker/PG_VERSION), any symlink,
+      # or a PG_VERSION mismatching $PG_MAJOR (D-P25-12).
+      - name: pg-version-guard
+        image: ${POSTGRES_IMAGE}
+        command:
+        - sh
+        - -eu
+        - -c
+        - |
+          export LC_ALL=C
+          pg_major="${PG_MAJOR:-}"
+          case "$pg_major" in
+            ''|0*|*[!0-9]*) echo "pg-version-guard: invalid PG_MAJOR='$pg_major'" >&2; exit 1 ;;
+          esac
+          if [ "$pg_major" -lt 10 ]; then
+            echo "pg-version-guard: PG_MAJOR=$pg_major must be >= 10" >&2
+            exit 1
+          fi
+          root="/var/lib/postgresql"
+          target_dir="$root/$pg_major/docker"
+          target_ver="$target_dir/PG_VERSION"
+          for p in "$root/$pg_major" "$target_dir" "$target_ver" "$root/PG_VERSION" "$root/pgdata" "$root/pgdata/PG_VERSION" "$root/data" "$root/data/PG_VERSION" "$root/data/pgdata" "$root/data/pgdata/PG_VERSION"; do
+            if [ -L "$p" ]; then
+              echo "pg-version-guard: refusing symlink at $p" >&2
+              exit 1
+            fi
+          done
+          for legacy_ver in "$root/PG_VERSION" "$root/pgdata/PG_VERSION" "$root/data/PG_VERSION" "$root/data/pgdata/PG_VERSION"; do
+            if [ -e "$legacy_ver" ]; then
+              echo "pg-version-guard: legacy data directory detected at $legacy_ver; dump, wipe PVC, and restore for PostgreSQL $pg_major" >&2
+              exit 1
+            fi
+          done
+          for sib in "$root"/* "$root"/.*; do
+            [ -e "$sib" ] || [ -L "$sib" ] || continue
+            base="$(basename -- "$sib")"
+            case "$base" in
+              .|..|lost+found|"$pg_major") continue ;;
+            esac
+            if [ -L "$sib" ] || [ -L "$sib/PG_VERSION" ] || [ -e "$sib/PG_VERSION" ] || [ -L "$sib/docker" ] || [ -L "$sib/docker/PG_VERSION" ] || [ -e "$sib/docker/PG_VERSION" ]; then
+              echo "pg-version-guard: foreign PostgreSQL version directory detected under $sib; dump, wipe PVC, and restore for PostgreSQL $pg_major" >&2
+              exit 1
+            fi
+            for d in "$sib" "$sib/docker" "$sib/pgdata"; do
+              if [ -d "$d" ] && { [ ! -r "$d" ] || [ ! -x "$d" ]; }; then
+                echo "pg-version-guard: unreadable sibling directory $d; refusing to proceed" >&2
+                exit 1
+              fi
+            done
+          done
+          if [ -e "$target_ver" ]; then
+            if [ ! -f "$target_ver" ]; then
+              echo "pg-version-guard: $target_ver is not a regular file" >&2
+              exit 1
+            fi
+            raw_bytes="$(wc -c <"$target_ver" | tr -d '[:space:]')"
+            clean_bytes="$(tr -d '\000' <"$target_ver" | wc -c | tr -d '[:space:]')"
+            if [ "$raw_bytes" -gt 32 ] || [ "$raw_bytes" -ne "$clean_bytes" ]; then
+              echo "pg-version-guard: invalid PG_VERSION file at $target_ver" >&2
+              exit 1
+            fi
+            cr="$(printf '\r')"
+            no_eol_cr="$(sed "s/${cr}\$//" <"$target_ver")"
+            case "$no_eol_cr" in
+              *"$cr"*) echo "pg-version-guard: invalid carriage return in $target_ver" >&2; exit 1 ;;
+            esac
+            non_empty_lines="$(printf '%s\n' "$no_eol_cr" | grep -c '[^[:space:]]' || true)"
+            got="$(printf '%s\n' "$no_eol_cr" | tr -d '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [ "$non_empty_lines" -ne 1 ] || [ "$got" != "$pg_major" ]; then
+              echo "pg-version-guard: PG_VERSION mismatch at $target_ver: found '$got', expected '$pg_major'" >&2
+              exit 1
+            fi
+          fi
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+          limits:
+            memory: 64Mi
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 999
+          runAsGroup: 999
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/postgresql
+          readOnly: true
+      # Kubelet v1.37 podCertificate projected volumes create files owned by
+      # runAsUser (999) with mode 0640; PostgreSQL rejects 0640 keys owned by
+      # the postgres user and requires <= 0600. Stage a tmpfs (Memory emptyDir)
+      # copy at 0600 before postgres starts; pg-cert-reloader refreshes it
+      # atomically on rotation before invoking pg_reload_conf().
+      - name: pg-tls-init
+        image: ${POSTGRES_IMAGE}
+        command:
+        - sh
+        - -eu
+        - -c
+        - |
+          umask 077
+          cp /etc/pg-tls/tls.crt /run/pg-tls/tls.crt
+          cp /etc/pg-tls/tls.key /run/pg-tls/tls.key
+          chmod 0644 /run/pg-tls/tls.crt
+          chmod 0600 /run/pg-tls/tls.key
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+          limits:
+            memory: 64Mi
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 999
+          runAsGroup: 999
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: pg-tls
+          mountPath: /etc/pg-tls
+          readOnly: true
+        - name: pg-tls-live
+          mountPath: /run/pg-tls
+      containers:
+      - name: postgres
+        image: ${POSTGRES_IMAGE}
+        args:
+        - -c
+        - max_connections=400
+        - -c
+        - shared_buffers=512MB
+        - -c
+        - reserved_connections=5
+        - -c
+        - temp_file_limit=2GB
+        - -c
+        - idle_in_transaction_session_timeout=60s
+        - -c
+        - ssl=on
+        - -c
+        - ssl_cert_file=/run/pg-tls/tls.crt
+        - -c
+        - ssl_key_file=/run/pg-tls/tls.key
+        - -c
+        - ssl_min_protocol_version=TLSv1.3
+        - -c
+        - hba_file=/etc/portal-postgres-hba/pg_hba.conf
+        ports:
+        - name: postgres
+          containerPort: 5432
+        env:
+        - name: POSTGRES_DB
+          value: portal
+        - name: POSTGRES_USER
+          value: postgres
+        - name: POSTGRES_PASSWORD_FILE
+          value: /var/run/secrets/portal-postgres-auth/superuser_password
+        # Enforce SCRAM-SHA-256 on all TCP (host) connections while keeping local
+        # Unix-socket auth compatible with single-container kubectl exec admin
+        # scripts (platform.sh, backup-drill.sh, manual pg_restore).
+        - name: POSTGRES_INITDB_ARGS
+          value: --auth-host=scram-sha-256 --auth-local=trust
+        - name: PGDATA
+          value: /var/lib/postgresql/18/docker
+        readinessProbe:
+          exec:
+            command: [pg_isready, -U, postgres, -d, portal]
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        livenessProbe:
+          exec:
+            command: [pg_isready, -U, postgres, -d, portal]
+          initialDelaySeconds: 15
+          periodSeconds: 10
+          failureThreshold: 6
+        resources:
+          requests:
+            cpu: 250m
+            memory: 1Gi
+          limits:
+            memory: 4Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/postgresql
+        - name: run
+          mountPath: /var/run/postgresql
+        - name: tmp
+          mountPath: /tmp
+        - name: auth
+          mountPath: /var/run/secrets/portal-postgres-auth
+          readOnly: true
+        - name: init-scripts
+          mountPath: /docker-entrypoint-initdb.d
+          readOnly: true
+        - name: pg-tls-live
+          mountPath: /run/pg-tls
+          readOnly: true
+        - name: hba-config
+          mountPath: /etc/portal-postgres-hba
+          readOnly: true
+      - name: pg-cert-reloader
+        image: ${POSTGRES_IMAGE}
+        command:
+        - sh
+        - -u
+        - -c
+        - |
+          trap 'exit 0' TERM INT
+          cert=/etc/pg-tls/tls.crt
+          key=/etc/pg-tls/tls.key
+          last=""
+          if cur="$(sha256sum "$cert" "$key" 2>&1)"; then
+            last="$cur"
+          else
+            echo "pg-cert-reloader: initial TLS fingerprint failed: $cur" >&2
+          fi
+          while ! pg_isready -h /var/run/postgresql -U postgres -d portal >/dev/null 2>&1; do
+            sleep 5 &
+            wait "$!" || true
+          done
+          while true; do
+            sleep 30 &
+            wait "$!" || true
+            if ! cur="$(sha256sum "$cert" "$key" 2>&1)"; then
+              echo "pg-cert-reloader: failed to read TLS files: $cur" >&2
+              continue
+            fi
+            if [ "$cur" != "$last" ]; then
+              if (
+                umask 077
+                cp "$cert" /run/pg-tls/tls.crt.tmp &&
+                cp "$key" /run/pg-tls/tls.key.tmp &&
+                chmod 0644 /run/pg-tls/tls.crt.tmp &&
+                chmod 0600 /run/pg-tls/tls.key.tmp &&
+                mv -f /run/pg-tls/tls.crt.tmp /run/pg-tls/tls.crt &&
+                mv -f /run/pg-tls/tls.key.tmp /run/pg-tls/tls.key
+              ); then
+                if out="$(psql -h /var/run/postgresql -U postgres -d portal -X -v ON_ERROR_STOP=1 -c 'SELECT pg_reload_conf();' 2>&1)"; then
+                  last="$cur"
+                  echo "pg-cert-reloader: reloaded postgres TLS configuration" >&2
+                else
+                  echo "pg-cert-reloader: pg_reload_conf failed: $out" >&2
+                fi
+              else
+                echo "pg-cert-reloader: failed to stage rotated TLS files into /run/pg-tls" >&2
+              fi
+            fi
+          done
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+          limits:
+            memory: 64Mi
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 999
+          runAsGroup: 999
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: run
+          mountPath: /var/run/postgresql
+        - name: pg-tls
+          mountPath: /etc/pg-tls
+          readOnly: true
+        - name: pg-tls-live
+          mountPath: /run/pg-tls
+      volumes:
+      - name: run
+        emptyDir: {}
+      - name: tmp
+        emptyDir: {}
+      - name: pg-tls-live
+        emptyDir:
+          medium: Memory
+          sizeLimit: 1Mi
+      - name: auth
+        secret:
+          secretName: portal-postgres-auth
+          defaultMode: 0440
+      - name: init-scripts
+        configMap:
+          name: portal-postgres-init
+          defaultMode: 0555
+      - name: pg-tls
+        projected:
+          defaultMode: 0440
+          sources:
+          - podCertificate:
+              signerName: cp.podcert.lots.dev/identity
+              keyType: ECDSAP256
+              maxExpirationSeconds: 604800
+              keyPath: tls.key
+              certificateChainPath: tls.crt
+      - name: hba-config
+        configMap:
+          name: portal-postgres-hba
+          defaultMode: 0440
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: [ReadWriteOnce]
+      resources:
+        requests:
+          storage: 20Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: portal-postgres
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: portal-postgres
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: portal-postgres
+  ports:
+  - name: postgres
+    port: 5432
+    targetPort: postgres

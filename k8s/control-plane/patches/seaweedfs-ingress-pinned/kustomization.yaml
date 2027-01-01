@@ -1,0 +1,20 @@
+# Atomic overlay applying the base SeaweedFS stack with StatefulSet/seaweedfs
+# pinned to lots.dev/ingress=true (matches ../seaweedfs-ingress-node-pin.yaml)
+# so fresh multi-node installs cannot bind WaitForFirstConsumer PVC/data-seaweedfs-0
+# on an unpinned node before a post-apply patch runs (BUG-049 twin).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../../seaweedfs
+patches:
+- patch: |-
+    apiVersion: apps/v1
+    kind: StatefulSet
+    metadata:
+      name: seaweedfs
+      namespace: lots
+    spec:
+      template:
+        spec:
+          nodeSelector:
+            lots.dev/ingress: "true"

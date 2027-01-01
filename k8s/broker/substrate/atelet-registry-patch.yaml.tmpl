@@ -1,0 +1,66 @@
+# Strategic-merge patch applied by ate-setup onto the upstream atelet DaemonSet
+# (not a standalone server-side apply manifest). The two unmounted upstream GKE
+# hostPath volumes remain harmlessly defined in the base DaemonSet spec.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: atelet
+  namespace: ate-system
+spec:
+  template:
+    spec:
+      initContainers:
+      - name: install-lots-cri-cred-provider
+        image: ${LOTS_CRI_CRED_PROVIDER_IMAGE}
+        args: ["-install-to", "/out/lots-cri-cred-provider"]
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+          limits:
+            memory: 64Mi
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 65532
+          runAsGroup: 65532
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: lots-cri-bin
+          mountPath: /out
+      containers:
+      - name: atelet
+        env:
+        - name: SSL_CERT_FILE
+          value: /etc/ssl/lots/ca-certificates.crt
+        volumeMounts:
+        - name: lots-cri-auth-config
+          mountPath: /run/lots-image-credential-provider/config
+          readOnly: true
+        - name: lots-cri-bin
+          mountPath: /run/lots-image-credential-provider/bin
+          readOnly: true
+        - name: lots-registry-auth
+          mountPath: /run/lots-registry
+          readOnly: true
+        - name: atelet-combined-ca
+          mountPath: /etc/ssl/lots
+          readOnly: true
+      volumes:
+      - name: lots-cri-auth-config
+        configMap:
+          name: lots-cri-auth-config
+      - name: lots-registry-auth
+        secret:
+          secretName: lots-registry-auth
+          defaultMode: 0400
+      - name: atelet-combined-ca
+        configMap:
+          name: atelet-combined-ca
+      - name: lots-cri-bin
+        emptyDir:
+          sizeLimit: 64Mi

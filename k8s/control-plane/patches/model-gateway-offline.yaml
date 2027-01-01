@@ -1,0 +1,10 @@
+# Strategic-merge patch enabling offline local telemetry fallback on local
+# clusters when GCP_CREDENTIALS_FILE is not set.
+spec:
+  template:
+    spec:
+      containers:
+      - name: model-gateway
+        env:
+        - name: ALLOW_NO_GCP_CREDENTIALS
+          value: "1"

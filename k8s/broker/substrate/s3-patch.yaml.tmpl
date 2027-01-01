@@ -1,0 +1,72 @@
+# Strategic-merge patches for upstream Agent Substrate v1.1.0 to store durable
+# actor snapshots in the control-plane SeaweedFS S3 endpoint strictly via the
+# broker-local broker-gateway-sandbox:8333 tunnel (ADR-014; zero direct CP S3
+# access or GCS buckets).
+#
+# Applied by scripts/platform.sh after Substrate v1.1.0 deploys into ate-system:
+#   kubectl -n ate-system patch deployment ate-api-server --patch-file ...
+#   kubectl -n ate-system patch daemonset atelet --patch-file ...
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ate-api-server
+  namespace: ate-system
+spec:
+  template:
+    spec:
+      initContainers:
+      - name: objectstore-plugin
+        env:
+        - name: ATE_STORAGE_BACKEND
+          value: s3
+        - name: AWS_REGION
+          value: us-east-1
+        - name: AWS_ENDPOINT_URL
+          value: http://broker-gateway-sandbox.broker-gateway.svc.cluster.local:8333
+        - name: AWS_S3_USE_PATH_STYLE
+          value: "true"
+        - name: AWS_ACCESS_KEY_ID
+          value: null
+          valueFrom:
+            secretKeyRef:
+              name: seaweedfs-s3-creds
+              key: access_key
+        - name: AWS_SECRET_ACCESS_KEY
+          value: null
+          valueFrom:
+            secretKeyRef:
+              name: seaweedfs-s3-creds
+              key: secret_key
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: atelet
+  namespace: ate-system
+spec:
+  template:
+    spec:
+      initContainers:
+      - name: objectstore-plugin
+        env:
+        - name: ATE_STORAGE_BACKEND
+          value: s3
+        - name: AWS_REGION
+          value: us-east-1
+        - name: AWS_ENDPOINT_URL
+          value: http://broker-gateway-sandbox.broker-gateway.svc.cluster.local:8333
+        - name: AWS_S3_USE_PATH_STYLE
+          value: "true"
+        - name: AWS_ACCESS_KEY_ID
+          value: null
+          valueFrom:
+            secretKeyRef:
+              name: seaweedfs-s3-creds
+              key: access_key
+        - name: AWS_SECRET_ACCESS_KEY
+          value: null
+          valueFrom:
+            secretKeyRef:
+              name: seaweedfs-s3-creds
+              key: secret_key

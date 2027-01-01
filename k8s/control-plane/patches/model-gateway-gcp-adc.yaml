@@ -1,0 +1,19 @@
+# Strategic-merge patch mounting Secret/model-gateway-gcp-adc into
+# deploy/model-gateway when GCP_CREDENTIALS_FILE is set (non-WI mode).
+spec:
+  template:
+    spec:
+      volumes:
+      - name: gcp-adc
+        secret:
+          secretName: model-gateway-gcp-adc
+          defaultMode: 288
+      containers:
+      - name: model-gateway
+        env:
+        - name: GOOGLE_APPLICATION_CREDENTIALS
+          value: /var/run/secrets/gcp/adc.json
+        volumeMounts:
+        - name: gcp-adc
+          mountPath: /var/run/secrets/gcp
+          readOnly: true

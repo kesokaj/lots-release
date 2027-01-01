@@ -1,0 +1,32 @@
+# ServiceAccount and coordination.k8s.io/v1 Lease RBAC for stateless HPA
+# broker-gateway replicas. Only the Lease-elected replica sends periodic
+# heartbeats to Portal while every replica serves inbound and outbound traffic.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: broker-gateway
+  namespace: broker-gateway
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: broker-gateway-lease
+  namespace: broker-gateway
+rules:
+- apiGroups: ["coordination.k8s.io"]
+  resources: ["leases"]
+  verbs: ["get", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: broker-gateway-lease
+  namespace: broker-gateway
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: broker-gateway-lease
+subjects:
+- kind: ServiceAccount
+  name: broker-gateway
+  namespace: broker-gateway

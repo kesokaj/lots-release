@@ -1,0 +1,81 @@
+# Default-deny + minimal outbound-only NetworkPolicy for lots-agent in namespace
+# lots-agent (ADR-020 section 5, D11). Zero pod-to-pod ingress; egress strictly
+# to kube-system DNS (:53), Kubernetes API + public PORTAL_DOMAIN/BROKER_DOMAIN
+# (:443/:6443), and colocated single-cluster lots/caddy (:8443 post-DNAT).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: lots-agent
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: lots-agent
+  namespace: lots-agent
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: lots-agent
+  policyTypes: [Ingress, Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  # Local Kubernetes API (443 on managed K8s, 6443 post-DNAT on kubeadm/K3s) and
+  # outbound TLS 1.3 :443 to public PORTAL_DOMAIN and BROKER_DOMAIN. Destination
+  # `to:` is intentionally omitted for dynamic adoption endpoints; restrict to
+  # static CIDRs via a Kustomize overlay patch when known.
+  - ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 6443
+  # Colocated single-cluster post-DNAT egress to Service/caddy (443 -> containerPort 8443).
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: lots
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: caddy
+    ports:
+    - protocol: TCP
+      port: 8443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: lots-agent-install
+  namespace: lots-agent
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: lots-agent-install
+  policyTypes: [Ingress, Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  # Local Kubernetes API (443/6443) and dynamic outbound :443; narrow `to:` via
+  # overlay patch when static API/endpoint CIDRs are known.
+  - ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 6443

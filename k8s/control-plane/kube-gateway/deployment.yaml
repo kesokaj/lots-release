@@ -1,0 +1,142 @@
+# Remote Kubernetes API gateway (ADR-021): authenticates time-limited opaque
+# kubeconfig bearer tokens against Portal, tracks live SSE revocations, and
+# proxies HTTP/1.1 + WebSocket / SPDY kubectl streams to adopted broker
+# clusters over Portal's outbound lots-agent reverse tunnel.
+#
+# Base manifest least privilege: automountServiceAccountToken is false,
+# ENABLE_CONTROL_PLANE_ACCESS is false, and zero Control Plane RBAC or
+# kube-apiserver NetworkPolicy egress is attached. Under ADR-038,
+# scripts/platform.sh install-cp applies k8s/control-plane/patches/kube-gateway-cp-admin
+# by default (strictly super_admin-only in Portal); pass
+# --with-cp-kube-access=disabled|view|admin to restrict or disable CP access.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kube-gateway
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: kube-gateway
+    app.kubernetes.io/part-of: lots
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kube-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kube-gateway
+        app.kubernetes.io/part-of: lots
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app.kubernetes.io/name
+                  operator: In
+                  values:
+                  - kube-gateway
+              topologyKey: kubernetes.io/hostname
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      serviceAccountName: kube-gateway
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: kube-gateway
+        image: ${KUBE_GATEWAY_IMAGE}
+        ports:
+        - name: http
+          containerPort: 8086
+          protocol: TCP
+        env:
+        - name: LISTEN_ADDR
+          value: ":8086"
+        # Service/portal exposes port 8445 -> containerPort 8445 (internal mTLS,
+        # ADR-028); NetworkPolicy gates pod port 8445 exclusively.
+        - name: PORTAL_URL
+          value: https://portal.lots.svc.cluster.local:8445
+        - name: CP_TLS_BUNDLE_FILE
+          value: /run/lots-cp-tls/credential-bundle.pem
+        - name: CP_TLS_CA_FILE
+          value: /etc/lots-cp-ca/trust-bundle.pem
+        - name: ENABLE_CONTROL_PLANE_ACCESS
+          value: "false"
+        - name: ENABLE_CONTROL_PLANE_ADMIN_ACCESS
+          value: "false"
+        - name: KUBE_GATEWAY_TOKEN_FILE
+          value: /var/run/secrets/lots/kube-gateway/token
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: http
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 10
+          failureThreshold: 6
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: kube-gateway-token
+          mountPath: /var/run/secrets/lots/kube-gateway
+          readOnly: true
+        - name: cp-tls
+          mountPath: /run/lots-cp-tls
+          readOnly: true
+        - name: cp-pki-ca
+          mountPath: /etc/lots-cp-ca
+          readOnly: true
+      volumes:
+      - name: kube-gateway-token
+        secret:
+          secretName: kube-gateway-token
+          # Mode 0440 so nonroot UID 65532 reads root:65532 Secret files via
+          # fsGroup 65532 without EACCES, matching all lots Secrets.
+          defaultMode: 0440
+          optional: false
+      - name: cp-tls
+        projected:
+          defaultMode: 0440
+          sources:
+          - podCertificate:
+              signerName: cp.podcert.lots.dev/identity
+              keyType: ECDSAP256
+              maxExpirationSeconds: 604800
+              credentialBundlePath: credential-bundle.pem
+      - name: cp-pki-ca
+        projected:
+          defaultMode: 0440
+          sources:
+          - clusterTrustBundle:
+              signerName: cp.podcert.lots.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.lots.dev/canarying: live
+              path: trust-bundle.pem
+              optional: false

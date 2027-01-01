@@ -1,0 +1,67 @@
+# Post-install and in-place upgrade strategic-merge patches for upstream Agent
+# Substrate v1.1.0 atenet-router and atenet-egress (Plan 18 H5):
+# - Scale atenet-router and atenet-egress Deployments to 2 replicas with soft
+#   hostname podAntiAffinity so proxy pods spread across worker nodes while
+#   remaining schedulable on single-node brokers.
+# - Set spec.trafficDistribution: PreferSameNode on both Services so kube-proxy
+#   and Cilium prefer node-local endpoints before crossing nodes.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: atenet-router
+  namespace: ate-system
+spec:
+  replicas: 2
+  template:
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app
+                  operator: In
+                  values:
+                  - atenet-router
+              topologyKey: kubernetes.io/hostname
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: atenet-egress
+  namespace: ate-system
+spec:
+  replicas: 2
+  template:
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app
+                  operator: In
+                  values:
+                  - atenet-egress
+              topologyKey: kubernetes.io/hostname
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: atenet-router
+  namespace: ate-system
+spec:
+  trafficDistribution: PreferSameNode
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: atenet-egress
+  namespace: ate-system
+spec:
+  trafficDistribution: PreferSameNode

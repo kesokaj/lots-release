@@ -1,0 +1,16 @@
+# Keeps at least N-1 microVM worker pods available during voluntary drains
+# (kubectl drain / Eviction) so parallel session evacuation always has a
+# healthy peer worker target when >= 2 workers run.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: microvm-workers
+  namespace: agent-sessions
+  labels:
+    workload: microvm
+    lots.dev/sandbox: microvm
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      lots.dev/sandbox: microvm

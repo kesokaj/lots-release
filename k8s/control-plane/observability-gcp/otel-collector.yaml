@@ -1,0 +1,70 @@
+# Additive Google Cloud Telemetry API copy configuration for the control-plane
+# otel-collector (loaded alongside /etc/otel/collector.yaml via
+# --config=/etc/otel/gcp.yaml). Separate metrics/gcp, logs/gcp, and traces/gcp
+# pipelines with bounded sending queues ensure GCP outages never back-pressure
+# local LGTM pipelines.
+# Bind ServiceAccount/otel-collector via GKE Workload Identity to a
+# least-privilege GSA holding roles/telemetry.writer and
+# roles/serviceusage.serviceUsageConsumer (annotate iam.gke.io/gcp-service-account
+# before live GKE export).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector-gcp
+  namespace: lots
+data:
+  gcp.yaml: |
+    extensions:
+      google_client_auth:
+        project: ${PROJECT_ID}
+        quota_project: ${PROJECT_ID}
+    processors:
+      resource_detection/gcp:
+        detectors: [gcp]
+        timeout: 10s
+        override: false
+        gcp:
+          resource_attributes:
+            host.id:
+              enabled: false
+            host.name:
+              enabled: false
+      resource/gcp_project_id:
+        attributes:
+        - key: gcp.project_id
+          value: ${PROJECT_ID}
+          action: upsert
+      batch/gcp:
+        send_batch_size: 200
+        send_batch_max_size: 200
+        timeout: 5s
+    exporters:
+      otlp_grpc/gcp:
+        endpoint: telemetry.googleapis.com:443
+        balancer_name: pick_first
+        auth:
+          authenticator: google_client_auth
+        sending_queue:
+          enabled: true
+          num_consumers: 4
+          queue_size: 256
+        retry_on_failure:
+          enabled: true
+          initial_interval: 5s
+          max_interval: 30s
+          max_elapsed_time: 120s
+    service:
+      extensions: [health_check, google_client_auth]
+      pipelines:
+        metrics/gcp:
+          receivers: [otlp, prometheus, k8s_cluster]
+          processors: [memory_limiter, resource_detection/gcp, resource/gcp_project_id, batch/gcp]
+          exporters: [otlp_grpc/gcp]
+        logs/gcp:
+          receivers: [otlp, k8s_events]
+          processors: [memory_limiter, resource/k8s_events, resource_detection/gcp, resource/gcp_project_id, batch/gcp]
+          exporters: [otlp_grpc/gcp]
+        traces/gcp:
+          receivers: [otlp]
+          processors: [memory_limiter, resource_detection/gcp, resource/gcp_project_id, batch/gcp]
+          exporters: [otlp_grpc/gcp]

@@ -1,0 +1,387 @@
+# NetworkPolicies for the S3-backed LGTM observability overlay (otel-collector,
+# Loki, Mimir, Tempo, Grafana) under lots default-deny.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: observability-oss-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: otel-collector
+  policyTypes: [Ingress, Egress]
+  ingress:
+  # In-cluster OTLP HTTP (4318) scoped to control-plane pods and local platform
+  # namespaces; remote sandbox brokers tunnel OTLP over HTTPS through Portal
+  # /cp/otel/* (lots/portal -> otel-collector:4318).
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: model-gateway
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: git-gateway
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: build-gateway
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: internal-proxy
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: cred-provider
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: kube-gateway
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ssh-gateway
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: lots-updater
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: otel-system
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: taskd
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: broker-gateway
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: agent-sessions
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: lots-logs
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: otel-collector-logs
+    ports:
+    - protocol: TCP
+      port: 4318
+  # OTLP gRPC (4317) scoped to in-cluster control-plane and broker senders.
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: model-gateway
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: otel-system
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: taskd
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: broker-gateway
+    ports:
+    - protocol: TCP
+      port: 4317
+  - from:
+    - podSelector: {}
+    ports:
+    - protocol: TCP
+      port: 8889
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: mimir
+    ports:
+    - protocol: TCP
+      port: 9009
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: loki
+    ports:
+    - protocol: TCP
+      port: 3100
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: tempo
+    ports:
+    - protocol: TCP
+      port: 4318
+    - protocol: TCP
+      port: 3200
+  # Kubernetes API server for pod/node discovery, node proxy scrapes (cAdvisor
+  # and kubelet volume stats), and k8s_events/k8s_cluster watches.
+  - ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 6443
+  # Prometheus metrics scrape across control-plane and broker namespaces.
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: otel-system
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: taskd
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: broker-gateway
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: agent-sessions
+    ports:
+    - protocol: TCP
+      port: 9090
+    - protocol: TCP
+      port: 8889
+    - protocol: TCP
+      port: 8888
+    - protocol: TCP
+      port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: loki-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: loki
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: otel-collector
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: grafana
+    ports:
+    - protocol: TCP
+      port: 3100
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: seaweedfs
+    ports:
+    - protocol: TCP
+      port: 8333
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mimir-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mimir
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: otel-collector
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: grafana
+    ports:
+    - protocol: TCP
+      port: 9009
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: seaweedfs
+    ports:
+    - protocol: TCP
+      port: 8333
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tempo-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tempo
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: otel-collector
+    ports:
+    - protocol: TCP
+      port: 4317
+    - protocol: TCP
+      port: 4318
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: grafana
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: otel-collector
+    ports:
+    - protocol: TCP
+      port: 3200
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: seaweedfs
+    ports:
+    - protocol: TCP
+      port: 8333
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: grafana-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: grafana
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: caddy
+    ports:
+    - protocol: TCP
+      port: 3000
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: loki
+    ports:
+    - protocol: TCP
+      port: 3100
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: mimir
+    ports:
+    - protocol: TCP
+      port: 9009
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: tempo
+    ports:
+    - protocol: TCP
+      port: 3200
+---
+# Default-deny + minimal egress for the node-local filelog DaemonSet in
+# namespace lots-logs: zero ingress; egress strictly to kube-system DNS (:53)
+# and lots/otel-collector OTLP HTTP (:4318).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: lots-logs
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: otel-collector-logs
+  namespace: lots-logs
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: otel-collector-logs
+  policyTypes: [Ingress, Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: lots
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: otel-collector
+    ports:
+    - protocol: TCP
+      port: 4318

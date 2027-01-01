@@ -1,0 +1,373 @@
+# Opt-in broker-local PostgreSQL 18 StatefulSet hosting strictly ate_${BROKER_DB_ID}
+# with zero-secret continuous WAL + basebackup sync to Control Plane SeaweedFS S3
+# via broker-gateway-sandbox:8333 (ADR-031).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: broker-postgres
+  namespace: ate-system
+  labels:
+    app: broker-postgres
+    app.kubernetes.io/name: broker-postgres
+    app.kubernetes.io/part-of: lots
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: broker-postgres-init
+  namespace: ate-system
+  labels:
+    app: broker-postgres
+    app.kubernetes.io/name: broker-postgres
+    app.kubernetes.io/part-of: lots
+data:
+  01-init-ate.sh: |
+    #!/usr/bin/env bash
+    set -euo pipefail
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres <<'SQL'
+    SET password_encryption TO 'scram-sha-256';
+    ALTER SYSTEM SET password_encryption TO 'scram-sha-256';
+    DO $$
+    DECLARE
+      ate_pw text := trim(trailing E'\r\n' FROM pg_read_file('/etc/broker-postgres-auth/ate_password'));
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ate_${BROKER_DB_ID}_owner') THEN
+        CREATE ROLE ate_${BROKER_DB_ID}_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION;
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ate_${BROKER_DB_ID}_rw') THEN
+        CREATE ROLE ate_${BROKER_DB_ID}_rw NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION;
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ate') THEN
+        EXECUTE format('CREATE ROLE ate LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION PASSWORD %L', ate_pw);
+      ELSE
+        EXECUTE format('ALTER ROLE ate WITH LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION PASSWORD %L', ate_pw);
+      END IF;
+    END
+    $$;
+    GRANT ate_${BROKER_DB_ID}_owner, ate_${BROKER_DB_ID}_rw TO ate WITH INHERIT FALSE, SET TRUE;
+    SELECT format('CREATE DATABASE %I OWNER %I', 'ate_${BROKER_DB_ID}', 'ate_${BROKER_DB_ID}_owner')
+      WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'ate_${BROKER_DB_ID}')
+    \gexec
+    REVOKE ALL ON DATABASE ate_${BROKER_DB_ID} FROM PUBLIC;
+    GRANT CONNECT ON DATABASE ate_${BROKER_DB_ID} TO ate, ate_${BROKER_DB_ID}_owner, ate_${BROKER_DB_ID}_rw;
+    SQL
+
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "ate_${BROKER_DB_ID}" <<'SQL'
+    REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+    CREATE SCHEMA IF NOT EXISTS ateapi AUTHORIZATION ate_${BROKER_DB_ID}_owner;
+    REVOKE ALL ON SCHEMA ateapi FROM PUBLIC;
+    GRANT USAGE ON SCHEMA ateapi TO ate_${BROKER_DB_ID}_rw;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ateapi TO ate_${BROKER_DB_ID}_rw;
+    ALTER DEFAULT PRIVILEGES FOR ROLE ate_${BROKER_DB_ID}_owner IN SCHEMA ateapi
+      GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ate_${BROKER_DB_ID}_rw;
+    GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA ateapi TO ate_${BROKER_DB_ID}_rw;
+    ALTER DEFAULT PRIVILEGES FOR ROLE ate_${BROKER_DB_ID}_owner IN SCHEMA ateapi
+      GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO ate_${BROKER_DB_ID}_rw;
+    GRANT EXECUTE ON ALL ROUTINES IN SCHEMA ateapi TO ate_${BROKER_DB_ID}_rw;
+    ALTER DEFAULT PRIVILEGES FOR ROLE ate_${BROKER_DB_ID}_owner IN SCHEMA ateapi
+      GRANT EXECUTE ON ROUTINES TO ate_${BROKER_DB_ID}_rw;
+    ALTER DEFAULT PRIVILEGES FOR ROLE ate_${BROKER_DB_ID}_owner IN SCHEMA ateapi
+      GRANT USAGE ON TYPES TO ate_${BROKER_DB_ID}_rw;
+    SQL
+
+    if ! grep -q '^host[[:space:]]\+all[[:space:]]\+all[[:space:]]\+all[[:space:]]\+scram-sha-256' "$PGDATA/pg_hba.conf"; then
+      printf '\nhost all all all scram-sha-256\n' >> "$PGDATA/pg_hba.conf"
+      psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres -c "SELECT pg_reload_conf();"
+    fi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: broker-postgres
+  namespace: ate-system
+  labels:
+    app: broker-postgres
+    app.kubernetes.io/name: broker-postgres
+    app.kubernetes.io/part-of: lots
+spec:
+  type: ClusterIP
+  selector:
+    app: broker-postgres
+  ports:
+  - name: postgres
+    port: 5432
+    targetPort: postgres
+    protocol: TCP
+  - name: metrics
+    port: 9187
+    targetPort: metrics
+    protocol: TCP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: broker-postgres
+  namespace: ate-system
+  labels:
+    app: broker-postgres
+    app.kubernetes.io/name: broker-postgres
+    app.kubernetes.io/part-of: lots
+spec:
+  serviceName: broker-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: broker-postgres
+  template:
+    metadata:
+      labels:
+        app: broker-postgres
+        app.kubernetes.io/name: broker-postgres
+        app.kubernetes.io/part-of: lots
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9187"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: broker-postgres
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+      - name: copy-wal-tool
+        image: ${LOTS_AGENT_IMAGE}
+        args:
+        - --mode=copy-self
+        - --copy-dst=/run/lots-wal/lots-agent
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 999
+          runAsGroup: 999
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: lots-wal
+          mountPath: /run/lots-wal
+      - name: wal-restore
+        image: ${POSTGRES_IMAGE}
+        command:
+        - /run/lots-wal/lots-agent
+        - --mode=pg-wal
+        - restore
+        env:
+        - name: BROKER_ID
+          value: "${BROKER_ID}"
+        - name: S3_ENDPOINT
+          value: http://broker-gateway-sandbox.broker-gateway.svc.cluster.local:8333
+        - name: PGDATA
+          value: /var/lib/postgresql/18/docker
+        - name: PG_MAJOR
+          value: "18"
+        - name: WAL_TOOL_BIN
+          value: /run/lots-wal/lots-agent
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 256Mi
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 999
+          runAsGroup: 999
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: pgdata
+          mountPath: /var/lib/postgresql
+        - name: lots-wal
+          mountPath: /run/lots-wal
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+      containers:
+      - name: postgres
+        image: ${POSTGRES_IMAGE}
+        args:
+        - -c
+        - max_connections=300
+        - -c
+        - superuser_reserved_connections=10
+        - -c
+        - idle_in_transaction_session_timeout=60s
+        - -c
+        - work_mem=4MB
+        - -c
+        - shared_buffers=256MB
+        - -c
+        - wal_level=replica
+        - -c
+        - archive_mode=on
+        - -c
+        - archive_timeout=15s
+        - -c
+        - wal_compression=zstd
+        - -c
+        - "archive_command=/run/lots-wal/lots-agent --mode=pg-wal push %p %f"
+        ports:
+        - name: postgres
+          containerPort: 5432
+          protocol: TCP
+        env:
+        - name: PGDATA
+          value: /var/lib/postgresql/18/docker
+        - name: POSTGRES_USER
+          value: postgres
+        - name: POSTGRES_DB
+          value: postgres
+        - name: POSTGRES_INITDB_ARGS
+          value: --auth-host=scram-sha-256 --auth-local=peer
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: broker-postgres-auth
+              key: postgres_password
+        - name: BROKER_ID
+          value: "${BROKER_ID}"
+        - name: S3_ENDPOINT
+          value: http://broker-gateway-sandbox.broker-gateway.svc.cluster.local:8333
+        readinessProbe:
+          exec:
+            command: [pg_isready, -U, postgres, -d, "ate_${BROKER_DB_ID}"]
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        livenessProbe:
+          exec:
+            command: [pg_isready, -U, postgres, -d, postgres]
+          initialDelaySeconds: 15
+          periodSeconds: 10
+          failureThreshold: 6
+        resources:
+          requests:
+            cpu: 200m
+            memory: 512Mi
+          limits:
+            memory: 3Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: pgdata
+          mountPath: /var/lib/postgresql
+        - name: lots-wal
+          mountPath: /run/lots-wal
+          readOnly: true
+        - name: init-scripts
+          mountPath: /docker-entrypoint-initdb.d
+          readOnly: true
+        - name: auth
+          mountPath: /etc/broker-postgres-auth
+          readOnly: true
+        - name: run
+          mountPath: /var/run/postgresql
+        - name: tmp
+          mountPath: /tmp
+      - name: wal-sidecar
+        image: ${POSTGRES_IMAGE}
+        command:
+        - /run/lots-wal/lots-agent
+        - --mode=pg-wal-sidecar
+        ports:
+        - name: metrics
+          containerPort: 9187
+          protocol: TCP
+        env:
+        - name: BROKER_ID
+          value: "${BROKER_ID}"
+        - name: BROKER_DB_NAME
+          value: "ate_${BROKER_DB_ID}"
+        - name: PG_MAJOR
+          value: "18"
+        - name: S3_ENDPOINT
+          value: http://broker-gateway-sandbox.broker-gateway.svc.cluster.local:8333
+        - name: PG_PASSWORD_FILE
+          value: /etc/broker-postgres-auth/postgres_password
+        - name: PG_SOCKET_DIR
+          value: /var/run/postgresql
+        - name: PG_AUTH_DIR
+          value: /etc/broker-postgres-auth
+        - name: METRICS_ADDR
+          value: ":9187"
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: metrics
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: metrics
+          initialDelaySeconds: 10
+          periodSeconds: 15
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
+          limits:
+            memory: 256Mi
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 999
+          runAsGroup: 999
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: lots-wal
+          mountPath: /run/lots-wal
+          readOnly: true
+        - name: auth
+          mountPath: /etc/broker-postgres-auth
+          readOnly: true
+        - name: run
+          mountPath: /var/run/postgresql
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: lots-wal
+        emptyDir:
+          sizeLimit: 128Mi
+      - name: run
+        emptyDir:
+          sizeLimit: 64Mi
+      - name: tmp
+        emptyDir:
+          sizeLimit: 2Gi
+      - name: auth
+        projected:
+          defaultMode: 0440
+          sources:
+          - secret:
+              name: broker-postgres-auth
+      - name: init-scripts
+        configMap:
+          name: broker-postgres-init
+          defaultMode: 0555
+  volumeClaimTemplates:
+  - metadata:
+      name: pgdata
+    spec:
+      accessModes: [ReadWriteOnce]
+      resources:
+        requests:
+          storage: 5Gi

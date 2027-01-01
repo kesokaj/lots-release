@@ -1,0 +1,12 @@
+# Strategic-merge patch template enabling dual-sink OTLP telemetry on
+# deploy/model-gateway. Rendered by scripts/lib/k8s_helpers.py render-template.
+spec:
+  template:
+    spec:
+      containers:
+      - name: model-gateway
+        env:
+        - name: TELEMETRY_MODE
+          value: dual
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: "${MODEL_GATEWAY_OTLP_ENDPOINT}"

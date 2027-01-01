@@ -1,0 +1,17 @@
+# Containerized CRI credential provider configuration for atelet (ADR-023,
+# ADR-025, ADR-028). On colocated CP+Broker clusters IMAGE_REGISTRY_HOST is
+# the private GAR host and the in-cluster Zot registry matchImages entry stays
+# enabled for direct local pulls. On remote adopted brokers IMAGE_REGISTRY_HOST
+# is the bare Control Plane PORTAL_DOMAIN pull-through proxy host and
+# lots-agent strips the in-cluster Zot entry so Zot pulls route over
+# https://<PORTAL_DOMAIN>/v2/zot/.
+apiVersion: kubelet.config.k8s.io/v1
+kind: CredentialProviderConfig
+providers:
+- name: lots-cri-cred-provider
+  matchImages:
+  - "${IMAGE_REGISTRY_HOST}"
+  - "zot.lots.svc.cluster.local:5000"
+  defaultCacheDuration: 0s
+  apiVersion: credentialprovider.kubelet.k8s.io/v1
+  args: ["--auth-file=/run/lots-registry/auth.json"]

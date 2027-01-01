@@ -1,0 +1,10 @@
+# Merge patch binding svc/caddy to the VM node InternalIP via Cilium eBPF
+# externalIPs (ports 80/443) while keeping StatefulSet/caddy Pod Security
+# restricted (zero hostPort / zero hostNetwork). Preserves type: LoadBalancer
+# from k8s/control-plane/ingress/caddy.yaml because Kubernetes only accepts
+# externalTrafficPolicy: Local on LoadBalancer or NodePort Services.
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  externalIPs:
+  - "${NODE_IP}"

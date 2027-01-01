@@ -1,0 +1,13 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: portal
+  namespace: lots
+spec:
+  template:
+    spec:
+      containers:
+      - name: portal
+        env:
+        - name: KUBE_ACCESS_CP_MODE
+          value: "admin"

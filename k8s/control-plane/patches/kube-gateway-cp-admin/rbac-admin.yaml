@@ -1,0 +1,57 @@
+# Control Plane cluster-admin remote kubectl RBAC (ADR-021 § 2, ADR-038).
+# Applied by default via `scripts/platform.sh install-cp` (KUBE_ACCESS_CP_MODE=admin,
+# strictly super_admin-only in Portal; override with --with-cp-kube-access=disabled|view).
+# Accepted trust-boundary trade-off: enabling CP admin mode on internet-facing
+# kube-gateway grants cluster-admin equivalence on the Control Plane cluster
+# (bound to custom group lots:k8s-admin rather than system:masters).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kube-gateway-impersonate-admin
+  labels:
+    app.kubernetes.io/name: kube-gateway
+    app.kubernetes.io/part-of: lots
+rules:
+- apiGroups: [""]
+  resources: [users]
+  resourceNames: [lots-admin]
+  verbs: [impersonate]
+- apiGroups: [""]
+  resources: [groups]
+  resourceNames: ["lots:k8s-admin", "lots:k8s-readonly"]
+  verbs: [impersonate]
+- apiGroups: [authentication.k8s.io]
+  resources: [userextras/lots-email]
+  verbs: [impersonate]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kube-gateway-impersonate-admin
+  labels:
+    app.kubernetes.io/name: kube-gateway
+    app.kubernetes.io/part-of: lots
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kube-gateway-impersonate-admin
+subjects:
+- kind: ServiceAccount
+  name: kube-gateway
+  namespace: lots
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: lots-k8s-admin
+  labels:
+    app.kubernetes.io/name: kube-gateway
+    app.kubernetes.io/part-of: lots
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+- kind: Group
+  name: "lots:k8s-admin"
+  apiGroup: rbac.authorization.k8s.io

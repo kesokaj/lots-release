@@ -1,0 +1,66 @@
+# NetworkPolicy for broker-local internal-proxy in namespace broker-gateway.
+# Accepts h2c tunnel traffic on TCP 8087 ONLY from ate-system/atenet-egress;
+# reaches ONLY cluster DNS (53), broker-gateway-sandbox (8088), local
+# ate-system/ate-idp-server (8443), and RFC 1918 private networks (excluding
+# cluster Pod/Service CIDRs).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: internal-proxy-broker
+  namespace: broker-gateway
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: internal-proxy
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+      podSelector:
+        matchLabels:
+          app: atenet-egress
+    ports:
+    - protocol: TCP
+      port: 8087
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: broker-gateway
+    ports:
+    - protocol: TCP
+      port: 8088
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+      podSelector:
+        matchLabels:
+          app: ate-idp-server
+    ports:
+    - protocol: TCP
+      port: 8443
+  - to:
+    - ipBlock:
+        cidr: 10.0.0.0/8
+        except:
+        - 10.244.0.0/16
+        - 10.96.0.0/12
+    - ipBlock:
+        cidr: 172.16.0.0/12
+    - ipBlock:
+        cidr: 192.168.0.0/16

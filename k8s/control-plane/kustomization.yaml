@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- namespace.yaml
+- podcert-signer
+- seaweedfs
+- postgres
+- model-gateway
+- portal
+- cred-provider
+- ssh-gateway
+- kube-gateway
+- git-gateway
+- build-gateway
+- internal-proxy
+- lots-updater
+- network-policy.yaml

@@ -1,0 +1,100 @@
+# Default-deny + strict Cilium/Kubernetes NetworkPolicy for namespace lots-builders.
+# Builder pods accept BuildKit gRPC (TCP 1234) ONLY from lots/build-gateway and
+# reach ONLY cluster DNS (53), the tenant-scoped OCI registry proxy on
+# lots/build-gateway (TCP 5001), and public Internet HTTP/HTTPS (80/443).
+# Explicitly blocks direct lots/zot access, ate-system, taskd,
+# agent-sessions, all other lots pods, RFC 1918, CGNAT, loopback, link-local /
+# cloud metadata (169.254.0.0/16), multicast, reserved, and IPv6 special ranges.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: lots-builders
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: buildkit-builder-isolation
+  namespace: lots-builders
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: buildkit
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: lots
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: build-gateway
+    ports:
+    - protocol: TCP
+      port: 1234
+  egress:
+  # Cluster DNS (kube-system/kube-dns).
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  # Tenant-scoped OCI registry proxy on lots/build-gateway (TCP 5001).
+  # Direct egress to lots/zot:5000 is intentionally forbidden so builder pods
+  # cannot bypass tenant isolation via Dockerfile RUN or cross-tenant pulls.
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: lots
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: build-gateway
+    ports:
+    - protocol: TCP
+      port: 5001
+  # Public Internet HTTP/HTTPS (80/443) for base image and package pulls;
+  # excludes all RFC 1918, CGNAT, loopback, link-local/metadata, documentation,
+  # multicast, reserved, and IPv6 ULA/link-local/multicast ranges.
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 0.0.0.0/8
+        - 10.0.0.0/8
+        - 100.64.0.0/10
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 172.16.0.0/12
+        - 192.0.0.0/24
+        - 192.0.2.0/24
+        - 192.168.0.0/16
+        - 198.18.0.0/15
+        - 198.51.100.0/24
+        - 203.0.113.0/24
+        - 224.0.0.0/4
+        - 240.0.0.0/4
+    - ipBlock:
+        cidr: "::/0"
+        except:
+        - "::/128"
+        - "::1/128"
+        - "100::/64"
+        - "2001:db8::/32"
+        - "fc00::/7"
+        - "fe80::/10"
+        - "ff00::/8"
+    ports:
+    - protocol: TCP
+      port: 80
+    - protocol: TCP
+      port: 443

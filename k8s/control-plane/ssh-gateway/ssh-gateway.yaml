@@ -1,0 +1,135 @@
+# Direct OpenSSH gateway (TCP :2222) in the control-plane cluster.
+# Terminates public-key-only SSH sessions, authorizes via Portal internal API,
+# subscribes to live revocation SSE events, and tunnels multiplexed channels
+# over /lots/ssh binary WebSockets (zero sshd inside sandboxes).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ssh-gateway
+  namespace: lots
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ssh-gateway
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: ssh-gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ssh-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ssh-gateway
+    spec:
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      serviceAccountName: ssh-gateway
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: ssh-gateway
+        image: ${SSH_GATEWAY_IMAGE}
+        ports:
+        - name: ssh
+          containerPort: 2222
+          protocol: TCP
+        - name: health
+          containerPort: 8085
+          protocol: TCP
+        env:
+        - name: SSH_LISTEN_ADDR
+          value: ":2222"
+        - name: HEALTH_LISTEN_ADDR
+          value: ":8085"
+        # Service/portal exposes port 80 -> containerPort 8080 (matching caddy.yaml
+        # and patches/portal-clusterip.yaml); NetworkPolicy gates pod port 8080.
+        - name: PORTAL_URL
+          value: http://portal.lots.svc.cluster.local:80
+        - name: PORTAL_INTERNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: ssh-gateway-token
+              key: token
+              optional: false
+        - name: SSH_HOST_KEY_FILE
+          value: /var/run/secrets/ssh-host-key/ssh_host_ed25519_key
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          periodSeconds: 10
+          failureThreshold: 6
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: ssh-host-key
+          mountPath: /var/run/secrets/ssh-host-key
+          readOnly: true
+        - name: servicedns-ca
+          mountPath: /run/servicedns-ca
+          readOnly: true
+      volumes:
+      - name: ssh-host-key
+        secret:
+          secretName: ssh-gateway-host-key
+          # Mode 0440 (not 0400) so nonroot UID 65532 reads root:65532 Secret
+          # files via fsGroup 65532 without EACCES, matching all lots Secrets.
+          defaultMode: 0440
+      - name: servicedns-ca
+        projected:
+          sources:
+          - clusterTrustBundle:
+              signerName: servicedns.podcert.ate.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.ate.dev/canarying: live
+              path: trust-bundle.pem
+              optional: true
+---
+# External TCP :2222 Service matching Caddy LoadBalancer/Cilium externalIPs
+# exposure. Health port 8085 stays pod-internal only.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ssh-gateway
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: ssh-gateway
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: ssh-gateway
+  ports:
+  - name: ssh
+    port: 2222
+    targetPort: ssh
+    protocol: TCP

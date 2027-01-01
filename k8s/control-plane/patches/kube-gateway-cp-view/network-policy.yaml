@@ -1,0 +1,29 @@
+# Egress from kube-gateway to the local Control Plane kube-apiserver
+# (TCP 443 on managed K8s / Service IP, TCP 6443 post-DNAT on K3s / kubeadm).
+# Not included in the base Kustomize manifest; applied by install-cp with
+# kube-gateway-cp-admin by default per ADR-038 (or kube-gateway-cp-view via
+# --with-cp-kube-access=view).
+#
+# Residual trade-off (R1-S7): egress omits ipBlock/podSelector (effective
+# 0.0.0.0/0 on TCP 443/6443) following the portable Kubernetes
+# kubernetes.default.svc post-DNAT convention matching portal-control-plane,
+# because control-plane API server IPs differ across K3s, kubeadm, and managed
+# Kubernetes and cannot be selected by pod labels. Operators on hardened
+# clusters can patch an explicit ipBlock CIDR pinning their API server VIP or
+# control-plane node IPs (see docs/deploy.md).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kube-gateway-cp-apiserver
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kube-gateway
+  policyTypes: [Egress]
+  egress:
+  - ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 6443

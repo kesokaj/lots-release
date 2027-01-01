@@ -1,0 +1,183 @@
+# Substrate credprovider.v1 gRPC service for Lots. Authorizes egress credential
+# injection strictly via attested actor_spiffe_id and decrypts per-atespace
+# AEAD vault envelopes stored in SeaweedFS user-vault/vault/<atespace>.json.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cred-provider
+  namespace: lots
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cred-provider
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: cred-provider
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cred-provider
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cred-provider
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: cred-provider
+              topologyKey: kubernetes.io/hostname
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      serviceAccountName: cred-provider
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: cred-provider
+        image: ${CRED_PROVIDER_IMAGE}
+        ports:
+        - name: grpc
+          containerPort: 50051
+        - name: http-proxy
+          containerPort: 50052
+        - name: health
+          containerPort: 8080
+        env:
+        - name: GRPC_LISTEN_ADDR
+          value: "disabled"
+        - name: CRED_PROXY_HTTP_LISTEN_ADDR
+          value: ":50052"
+        - name: CRED_PROVIDER_INTERNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: cred-provider-internal-token
+              key: token
+              optional: true
+        - name: HEALTH_LISTEN_ADDR
+          value: ":8080"
+        - name: KEK_FILE
+          value: /var/run/secrets/lots/kek
+        - name: S3_ENDPOINT
+          value: https://seaweedfs-s3.lots.svc.cluster.local:8333
+        - name: S3_CA_FILE
+          value: /etc/lots-cp-ca/trust-bundle.pem
+        - name: S3_REGION
+          value: us-east-1
+        - name: S3_BUCKET
+          value: user-vault
+        - name: S3_ACCESS_KEY_FILE
+          value: /var/run/secrets/seaweedfs-portal/access_key
+        - name: S3_SECRET_KEY_FILE
+          value: /var/run/secrets/seaweedfs-portal/secret_key
+        - name: PROVIDER_NAME
+          value: lots
+        - name: ACTOR_SPIFFE_TRUST_DOMAIN
+          value: substrate-actor.local
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: health
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          periodSeconds: 10
+          failureThreshold: 6
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: vault-kek
+          mountPath: /var/run/secrets/lots
+          readOnly: true
+        - name: seaweedfs-creds
+          mountPath: /var/run/secrets/seaweedfs-portal
+          readOnly: true
+        - name: cp-pki-ca
+          mountPath: /etc/lots-cp-ca
+          readOnly: true
+      volumes:
+      - name: vault-kek
+        secret:
+          secretName: lots-user-secrets-kek
+          defaultMode: 0440
+      - name: seaweedfs-creds
+        secret:
+          secretName: seaweedfs-portal-creds
+          defaultMode: 0440
+      - name: cp-pki-ca
+        projected:
+          defaultMode: 0440
+          sources:
+          - clusterTrustBundle:
+              signerName: cp.podcert.lots.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.lots.dev/canarying: live
+              path: trust-bundle.pem
+              optional: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cred-provider
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: cred-provider
+spec:
+  type: ClusterIP
+  trafficDistribution: PreferSameNode
+  selector:
+    app.kubernetes.io/name: cred-provider
+  ports:
+  - name: grpc
+    port: 50051
+    targetPort: grpc
+    protocol: TCP
+  - name: http-proxy
+    port: 50052
+    targetPort: http-proxy
+    protocol: TCP
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: cred-provider
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: cred-provider
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cred-provider

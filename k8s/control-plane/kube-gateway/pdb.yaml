@@ -1,0 +1,13 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kube-gateway
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: kube-gateway
+    app.kubernetes.io/part-of: lots
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kube-gateway

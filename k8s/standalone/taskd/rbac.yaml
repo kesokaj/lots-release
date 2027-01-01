@@ -1,0 +1,101 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: taskd
+  namespace: taskd
+  labels:
+    app.kubernetes.io/name: taskd
+    app.kubernetes.io/part-of: lots
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: taskd
+  labels:
+    app.kubernetes.io/name: taskd
+    app.kubernetes.io/part-of: lots
+rules:
+- apiGroups:
+  - tasks.lots.dev
+  resources:
+  - tasks
+  - tasks/status
+  - workspaces
+  - workspaces/status
+  - egressgateways
+  - egressgateways/status
+  - ingressgateways
+  - ingressgateways/status
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+- apiGroups:
+  - ""
+  resources:
+  - namespaces
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: taskd
+  labels:
+    app.kubernetes.io/name: taskd
+    app.kubernetes.io/part-of: lots
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: taskd
+subjects:
+- kind: ServiceAccount
+  name: taskd
+  namespace: taskd
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: taskd-leader-election
+  namespace: taskd
+  labels:
+    app.kubernetes.io/name: taskd
+    app.kubernetes.io/part-of: lots
+rules:
+- apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: taskd-leader-election
+  namespace: taskd
+  labels:
+    app.kubernetes.io/name: taskd
+    app.kubernetes.io/part-of: lots
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: taskd-leader-election
+subjects:
+- kind: ServiceAccount
+  name: taskd
+  namespace: taskd

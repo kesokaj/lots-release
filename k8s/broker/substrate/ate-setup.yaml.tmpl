@@ -1,0 +1,45 @@
+# Declarative ate-setup SubstrateInstall configuration template for a sandbox
+# broker cluster. Rendered by scripts/lib/k8s_helpers.py render-template.
+apiVersion: install.ate.dev/v1alpha1
+kind: SubstrateInstall
+namespace: ate-system
+context: ${BROKER_CONTEXT}
+rolloutTimeout: 5m
+sandboxClasses: ${SANDBOX_CLASSES}
+# Upstream ate-setup v1.1.0 RequireTransferServiceAccount() requires non-empty
+# gcp.projectID and storage.transferGSAName whenever kindCluster is omitted.
+# Passing these values satisfies ate-setup validation without enabling RustFS
+# or patching upstream Substrate; scripts/platform.sh immediately patches
+# ate-api-server and atelet via s3-patch.yaml.tmpl to switch objectstore-plugin
+# to SeaweedFS S3, so no GCS buckets or GSA are used.
+gcp:
+  projectID: ${PROJECT_ID}
+atenet:
+  dataplane: envoy
+  egress:
+    # Upstream ate-setup derives --credential-provider-server-name by stripping
+    # the port from address; .svc matches the servicedns.podcert.ate.dev SAN.
+    # Routes strictly through broker-gateway-sandbox:50051 (ADR-014).
+    credentialProvider: '{"name":"lots","address":"broker-gateway-sandbox.broker-gateway.svc:50051"}'
+images:
+  repo: ghcr.io/agent-substrate/substrate
+  tag: ${SUBSTRATE_VERSION}
+storage:
+  bucketName: snapshots-${BROKER_ID}
+  snapshotLocation: gs://snapshots-${BROKER_ID}/
+  # Required by upstream ate-setup v1.1.0 RequireTransferServiceAccount() when
+  # kindCluster is omitted; unused once s3-patch.yaml.tmpl switches
+  # objectstore-plugin to SeaweedFS S3.
+  transferGSAName: lots-seaweedfs-s3
+ateapi:
+  authz:
+    bootstrapOwners: system:serviceaccount:taskd:taskd,system:serviceaccount:broker-gateway:broker-gateway
+  postgres:
+    schema: ateapi
+    poolMaxConns: "8"
+    readWrite:
+      connectionString: "postgres://ate@broker-gateway-sandbox.broker-gateway.svc.cluster.local:5433/ate?sslmode=disable&pool_max_conn_lifetime=15m&pool_max_conn_idle_time=2m&pool_health_check_period=30s"
+      role: ate_${BROKER_DB_ID}_rw
+    owner:
+      role: ate_${BROKER_DB_ID}_owner
+ingressAllowedSPIFFEIDs: spiffe://cluster.local/ns/taskd/sa/taskd,spiffe://cluster.local/ns/broker-gateway/sa/broker-gateway

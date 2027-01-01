@@ -1,0 +1,1751 @@
+# Grafana UI for the unified S3-backed LGTM observability stack, pre-provisioned
+# with Mimir, Loki, and Tempo datasources plus the Lots Platform dashboard.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-provisioning
+  namespace: lots
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    datasources:
+    - name: Mimir
+      uid: mimir
+      type: prometheus
+      access: proxy
+      url: http://mimir.lots.svc.cluster.local:9009/prometheus
+      isDefault: true
+      editable: false
+      jsonData:
+        httpMethod: POST
+        exemplarTraceIdDestinations:
+        - name: trace_id
+          datasourceUid: tempo
+    - name: Loki
+      uid: loki
+      type: loki
+      access: proxy
+      url: http://loki.lots.svc.cluster.local:3100
+      editable: false
+      jsonData:
+        derivedFields:
+        - name: TraceID
+          matcherRegex: '"trace_id":"([0-9a-f]+)"'
+          url: '$${__value.raw}'
+          datasourceUid: tempo
+    - name: Tempo
+      uid: tempo
+      type: tempo
+      access: proxy
+      url: http://tempo.lots.svc.cluster.local:3200
+      editable: false
+      jsonData:
+        tracesToLogsV2:
+          datasourceUid: loki
+          spanStartTimeShift: '-5m'
+          spanEndTimeShift: '5m'
+          filterByTraceID: true
+        tracesToMetrics:
+          datasourceUid: mimir
+        nodeGraph:
+          enabled: true
+        search:
+          hide: false
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+    - name: lots
+      orgId: 1
+      folder: Lots
+      type: file
+      disableDeletion: true
+      editable: true
+      options:
+        path: /etc/grafana/dashboards
+        foldersFromFilesStructure: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+  namespace: lots
+data:
+  lots-platform.json: |
+    {
+      "uid": "lots-platform",
+      "title": "Lots Platform Overview",
+      "tags": ["lots", "observability"],
+      "timezone": "browser",
+      "schemaVersion": 39,
+      "version": 1,
+      "refresh": "30s",
+      "editable": true,
+      "time": {
+        "from": "now-1h",
+        "to": "now"
+      },
+      "panels": [
+        {
+          "id": 1,
+          "type": "stat",
+          "title": "Total Model Cost (USD)",
+          "gridPos": { "x": 0, "y": 0, "w": 6, "h": 4 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "currencyUSD",
+              "decimals": 4,
+              "noValue": "0"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+            "colorMode": "value",
+            "graphMode": "area",
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum(lots_model_cost_USD_total)",
+              "instant": true
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "type": "stat",
+          "title": "Model Requests",
+          "gridPos": { "x": 6, "y": 0, "w": 6, "h": 4 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "noValue": "0"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+            "colorMode": "value",
+            "graphMode": "area",
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum(lots_model_requests_total)",
+              "instant": true
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "type": "stat",
+          "title": "Model Errors (4xx/5xx)",
+          "gridPos": { "x": 12, "y": 0, "w": 6, "h": 4 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "noValue": "0",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "red", "value": 1 }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum(lots_model_requests_total{status!~\"2..\"})",
+              "instant": true
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "type": "stat",
+          "title": "Substrate Spans Received",
+          "gridPos": { "x": 18, "y": 0, "w": 6, "h": 4 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "noValue": "0"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+            "colorMode": "value",
+            "graphMode": "area",
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum(substrate_spans_total)",
+              "instant": true
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "type": "timeseries",
+          "title": "Model Requests by Model & Status",
+          "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": { "unit": "reqps" },
+            "overrides": []
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (model, status) (rate(lots_model_requests_total[5m]))",
+              "legendFormat": "{{model}} ({{status}})"
+            }
+          ]
+        },
+        {
+          "id": 6,
+          "type": "timeseries",
+          "title": "Model Cost Rate (USD/h) by Model",
+          "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": { "unit": "currencyUSD", "decimals": 4 },
+            "overrides": []
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (model) (increase(lots_model_cost_USD_total[1h]))",
+              "legendFormat": "{{model}}"
+            }
+          ]
+        },
+        {
+          "id": 7,
+          "type": "timeseries",
+          "title": "Model Latency p50 & p95 (s)",
+          "gridPos": { "x": 0, "y": 12, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": { "unit": "s" },
+            "overrides": []
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.50, sum by (le) (rate(lots_model_latency_seconds_bucket[5m])))",
+              "legendFormat": "p50"
+            },
+            {
+              "refId": "B",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(lots_model_latency_seconds_bucket[5m])))",
+              "legendFormat": "p95"
+            }
+          ]
+        },
+        {
+          "id": 8,
+          "type": "timeseries",
+          "title": "Model Tokens/min by Model",
+          "gridPos": { "x": 12, "y": 12, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": { "unit": "short" },
+            "overrides": []
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (model) (rate(lots_model_tokens_total[5m])) * 60",
+              "legendFormat": "{{model}}"
+            }
+          ]
+        },
+        {
+          "id": 9,
+          "type": "timeseries",
+          "title": "Substrate Actor State Changes",
+          "gridPos": { "x": 0, "y": 20, "w": 24, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": { "unit": "ops" },
+            "overrides": []
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (ate_actor_state) (rate(substrate_actor_state_changes_total[5m]))",
+              "legendFormat": "{{ate_actor_state}}"
+            }
+          ]
+        },
+        {
+          "id": 10,
+          "type": "logs",
+          "title": "Portal Session Timeline Events",
+          "gridPos": { "x": 0, "y": 28, "w": 12, "h": 10 },
+          "datasource": { "type": "loki", "uid": "loki" },
+          "options": {
+            "showTime": true,
+            "showLabels": true,
+            "showCommonLabels": false,
+            "wrapLogMessage": true,
+            "prettifyLogMessage": false,
+            "enableLogDetails": true,
+            "sortOrder": "Descending"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "loki", "uid": "loki" },
+              "expr": "{service_name=\"portal\"}"
+            }
+          ]
+        },
+        {
+          "id": 11,
+          "type": "logs",
+          "title": "Model Gateway & Substrate OTLP Logs",
+          "gridPos": { "x": 12, "y": 28, "w": 12, "h": 10 },
+          "datasource": { "type": "loki", "uid": "loki" },
+          "options": {
+            "showTime": true,
+            "showLabels": true,
+            "showCommonLabels": false,
+            "wrapLogMessage": true,
+            "prettifyLogMessage": false,
+            "enableLogDetails": true,
+            "sortOrder": "Descending"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "loki", "uid": "loki" },
+              "expr": "{service_name=~\".+\", service_name!=\"portal\", service_name!=\"k8s-events\"}"
+            }
+          ]
+        },
+        {
+          "id": 12,
+          "type": "timeseries",
+          "title": "Pod & Worker CPU Usage (cores)",
+          "gridPos": { "x": 0, "y": 38, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": { "unit": "short" },
+            "overrides": []
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{container!=\"\", container!=\"POD\"}[5m]))",
+              "legendFormat": "{{namespace}}/{{pod}}"
+            }
+          ]
+        },
+        {
+          "id": 13,
+          "type": "timeseries",
+          "title": "Pod & Worker Memory Working Set",
+          "gridPos": { "x": 12, "y": 38, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": { "unit": "bytes" },
+            "overrides": []
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (namespace, pod) (container_memory_working_set_bytes{container!=\"\", container!=\"POD\"})",
+              "legendFormat": "{{namespace}}/{{pod}}"
+            }
+          ]
+        },
+        {
+          "id": 14,
+          "type": "bargauge",
+          "title": "PVC Fill % (SeaweedFS & Control Plane)",
+          "gridPos": { "x": 0, "y": 46, "w": 8, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "min": 0,
+              "max": 100,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "yellow", "value": 70 },
+                  { "color": "red", "value": 85 }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+            "orientation": "horizontal",
+            "displayMode": "gradient",
+            "showUnfilled": true
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "100 * kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes",
+              "legendFormat": "{{namespace}}/{{persistentvolumeclaim}}",
+              "instant": true
+            }
+          ]
+        },
+        {
+          "id": 15,
+          "type": "logs",
+          "title": "Kubernetes Cluster Events",
+          "gridPos": { "x": 8, "y": 46, "w": 16, "h": 8 },
+          "datasource": { "type": "loki", "uid": "loki" },
+          "options": {
+            "showTime": true,
+            "showLabels": true,
+            "showCommonLabels": false,
+            "wrapLogMessage": true,
+            "prettifyLogMessage": false,
+            "enableLogDetails": true,
+            "sortOrder": "Descending"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "loki", "uid": "loki" },
+              "expr": "{service_name=\"k8s-events\"}"
+            }
+          ]
+        }
+      ]
+    }
+  lots-broker-latency.json: |
+    {
+      "uid": "lots-broker-latency",
+      "title": "Broker Latency, Boot, Snapshot Cache and K8s Health",
+      "tags": ["lots", "latency", "slo", "brokers", "kubernetes"],
+      "timezone": "browser",
+      "schemaVersion": 39,
+      "version": 1,
+      "refresh": "30s",
+      "editable": true,
+      "time": {
+        "from": "now-1h",
+        "to": "now"
+      },
+      "templating": {
+        "list": [
+          {
+            "name": "broker",
+            "label": "Broker",
+            "type": "query",
+            "datasource": { "type": "prometheus", "uid": "mimir" },
+            "query": { "query": "label_values(lots_broker_info, broker_id)", "refId": "BrokerVar" },
+            "includeAll": true,
+            "allValue": ".*",
+            "multi": true,
+            "refresh": 2,
+            "current": { "selected": true, "text": ["All"], "value": ["$__all"] }
+          }
+        ]
+      },
+      "panels": [
+        {
+          "id": 1,
+          "type": "stat",
+          "title": "Warm Start p95 (Goal < 1s, Warn >= 3s)",
+          "gridPos": { "x": 0, "y": 0, "w": 6, "h": 4 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "decimals": 2,
+              "noValue": "No data",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "yellow", "value": 1 },
+                  { "color": "red", "value": 3 }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+            "colorMode": "value",
+            "graphMode": "area",
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(lots_session_start_duration_seconds_bucket{phase=\"ready_total\",start_kind=\"warm\",broker_id=~\"$broker\"}[5m])))",
+              "instant": true
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "type": "stat",
+          "title": "Cold Start p95 (Goal < 1s, Warn >= 3s)",
+          "gridPos": { "x": 6, "y": 0, "w": 6, "h": 4 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "decimals": 2,
+              "noValue": "No data",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "yellow", "value": 1 },
+                  { "color": "red", "value": 3 }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+            "colorMode": "value",
+            "graphMode": "area",
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(lots_session_start_duration_seconds_bucket{phase=\"ready_total\",start_kind=\"cold\",broker_id=~\"$broker\"}[5m])))",
+              "instant": true
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "type": "stat",
+          "title": "Resume p95 (Goal < 1s, Warn >= 3s)",
+          "gridPos": { "x": 12, "y": 0, "w": 6, "h": 4 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "decimals": 2,
+              "noValue": "No data",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "yellow", "value": 1 },
+                  { "color": "red", "value": 3 }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+            "colorMode": "value",
+            "graphMode": "area",
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(lots_session_start_duration_seconds_bucket{phase=\"ready_total\",start_kind=\"resume\",broker_id=~\"$broker\"}[5m])))",
+              "instant": true
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "type": "stat",
+          "title": "WAN PG Overhead p95 (Warn > 25ms)",
+          "gridPos": { "x": 18, "y": 0, "w": 6, "h": 4 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "decimals": 4,
+              "noValue": "No data",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "red", "value": 0.025 }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+            "colorMode": "value",
+            "graphMode": "area",
+            "textMode": "auto"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "max((histogram_quantile(0.95, sum by (le, broker_id, target) (rate(lots_pg_tunnel_rtt_seconds_bucket{broker_id=~\"$broker\"}[5m]))) - (histogram_quantile(0.95, sum by (le, broker_id, target) (rate(lots_pgproxy_upstream_rtt_seconds_bucket{broker_id=~\"$broker\"}[5m]))) >= 0)) or histogram_quantile(0.95, sum by (le, broker_id, target) (rate(lots_pg_tunnel_rtt_seconds_bucket{broker_id=~\"$broker\"}[5m]))))",
+              "instant": true
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "type": "timeseries",
+          "title": "Session Start Latency by Kind (Warm, Cold, Resume, Fork)",
+          "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "custom": { "thresholdsStyle": { "mode": "line" } },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "yellow", "value": 1 },
+                  { "color": "red", "value": 3 }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.95, sum by (le, broker_id, start_kind) (rate(lots_session_start_duration_seconds_bucket{phase=\"ready_total\",broker_id=~\"$broker\"}[5m])))",
+              "legendFormat": "p95 {{broker_id}} {{start_kind}}"
+            },
+            {
+              "refId": "B",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.50, sum by (le, broker_id, start_kind) (rate(lots_session_start_duration_seconds_bucket{phase=\"ready_total\",broker_id=~\"$broker\"}[5m])))",
+              "legendFormat": "p50 {{broker_id}} {{start_kind}}"
+            }
+          ]
+        },
+        {
+          "id": 6,
+          "type": "timeseries",
+          "title": "Browser to Guest Boot Step Latency p95",
+          "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "custom": { "thresholdsStyle": { "mode": "line" } },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "yellow", "value": 1 },
+                  { "color": "red", "value": 3 }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.95, sum by (le, broker_id, phase) (rate(lots_session_start_duration_seconds_bucket{broker_id=~\"$broker\"}[5m])))",
+              "legendFormat": "step {{broker_id}} {{phase}}"
+            },
+            {
+              "refId": "B",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.95, sum by (le, broker_id, start_kind, surface, stage) (rate(lots_client_session_ready_seconds_bucket{broker_id=~\"$broker\"}[5m])))",
+              "legendFormat": "rum {{broker_id}} {{start_kind}} {{surface}} {{stage}}"
+            }
+          ]
+        },
+        {
+          "id": 7,
+          "type": "timeseries",
+          "title": "Session Lifecycle Duration p95 (Suspend, Resume, Migrate, Fork)",
+          "gridPos": { "x": 0, "y": 12, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "yellow", "value": 1 },
+                  { "color": "red", "value": 3 }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.95, sum by (le, broker_id, op, outcome) (rate(lots_session_lifecycle_duration_seconds_bucket{broker_id=~\"$broker\"}[5m])))",
+              "legendFormat": "{{broker_id}} {{op}} ({{outcome}})"
+            }
+          ]
+        },
+        {
+          "id": 8,
+          "type": "timeseries",
+          "title": "Broker RTT and WAN PG Tunnel vs Upstream RTT p95",
+          "gridPos": { "x": 12, "y": 12, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": { "unit": "s" },
+            "overrides": []
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.95, sum by (le, broker_id) (rate(lots_broker_rtt_seconds_bucket{broker_id=~\"$broker\"}[5m])))",
+              "legendFormat": "broker_rtt {{broker_id}}"
+            },
+            {
+              "refId": "B",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.95, sum by (le, broker_id, target) (rate(lots_pg_tunnel_rtt_seconds_bucket{broker_id=~\"$broker\"}[5m])))",
+              "legendFormat": "pg_tunnel {{broker_id}} {{target}}"
+            },
+            {
+              "refId": "C",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.95, sum by (le, broker_id, target) (rate(lots_pgproxy_upstream_rtt_seconds_bucket{broker_id=~\"$broker\"}[5m])))",
+              "legendFormat": "pg_upstream {{broker_id}} {{target}}"
+            },
+            {
+              "refId": "D",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "(histogram_quantile(0.95, sum by (le, broker_id, target) (rate(lots_pg_tunnel_rtt_seconds_bucket{broker_id=~\"$broker\"}[5m]))) - (histogram_quantile(0.95, sum by (le, broker_id, target) (rate(lots_pgproxy_upstream_rtt_seconds_bucket{broker_id=~\"$broker\"}[5m]))) >= 0)) or histogram_quantile(0.95, sum by (le, broker_id, target) (rate(lots_pg_tunnel_rtt_seconds_bucket{broker_id=~\"$broker\"}[5m])))",
+              "legendFormat": "wan_overhead {{broker_id}} {{target}}"
+            }
+          ]
+        },
+        {
+          "id": 9,
+          "type": "timeseries",
+          "title": "PG Tunnel Roundtrips, Connect Latency and Reconnects",
+          "gridPos": { "x": 0, "y": 20, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": { "unit": "ops" },
+            "overrides": [
+              {
+                "matcher": { "id": "byFrameRefID", "options": "B" },
+                "properties": [
+                  { "id": "unit", "value": "s" },
+                  { "id": "custom.axisPlacement", "value": "right" }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (broker_id, target) (rate(lots_pg_tunnel_roundtrips_total{broker_id=~\"$broker\"}[5m]))",
+              "legendFormat": "roundtrips/s {{broker_id}} {{target}}"
+            },
+            {
+              "refId": "B",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.95, sum by (le, broker_id, target) (rate(lots_pg_tunnel_connect_duration_seconds_bucket{broker_id=~\"$broker\"}[5m])))",
+              "legendFormat": "connect p95s {{broker_id}} {{target}}"
+            },
+            {
+              "refId": "C",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (broker_id, target, outcome) (rate(lots_pg_tunnel_reconnects_total{broker_id=~\"$broker\"}[5m]))",
+              "legendFormat": "reconnects/s {{broker_id}} {{target}} {{outcome}}"
+            }
+          ]
+        },
+        {
+          "id": 10,
+          "type": "timeseries",
+          "title": "Control Plane Proxy Latency and Bytes (/v2, S3, PG, Gateways)",
+          "gridPos": { "x": 12, "y": 20, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": { "unit": "s" },
+            "overrides": [
+              {
+                "matcher": { "id": "byFrameRefID", "options": "B" },
+                "properties": [
+                  { "id": "unit", "value": "Bps" },
+                  { "id": "custom.axisPlacement", "value": "right" }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.95, sum by (le, broker_id, route) (rate(lots_cp_proxy_duration_seconds_bucket{broker_id=~\"$broker\",route!=\"pg_stream\"}[5m])))",
+              "legendFormat": "p95 {{broker_id}} {{route}}"
+            },
+            {
+              "refId": "B",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (broker_id, route) (rate(lots_cp_proxy_bytes_total{broker_id=~\"$broker\",route!=\"pg_stream\"}[5m]))",
+              "legendFormat": "bytes/s {{broker_id}} {{route}}"
+            }
+          ]
+        },
+        {
+          "id": 11,
+          "type": "timeseries",
+          "title": "Substrate Snapshot Restore Locality and Lifecycle Operations",
+          "gridPos": { "x": 0, "y": 28, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": { "unit": "ops" },
+            "overrides": []
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (broker_id, snapshot_source) (rate(ate_actor_restore_duration_seconds_count{broker_id=~\"$broker\"}[5m]))",
+              "legendFormat": "restore {{broker_id}} {{snapshot_source}}"
+            },
+            {
+              "refId": "B",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (broker_id, operation) (rate(ate_actor_lifecycle_operation_duration_seconds_count{broker_id=~\"$broker\"}[5m]))",
+              "legendFormat": "lifecycle {{broker_id}} {{operation}}"
+            }
+          ]
+        },
+        {
+          "id": 12,
+          "type": "timeseries",
+          "title": "Snapshot Upload Latency, Undurable Age and Overdue Actors",
+          "gridPos": { "x": 12, "y": 28, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "red", "value": 300 }
+                ]
+              }
+            },
+            "overrides": [
+              {
+                "matcher": { "id": "byFrameRefID", "options": "C" },
+                "properties": [
+                  { "id": "unit", "value": "short" },
+                  { "id": "custom.axisPlacement", "value": "right" }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.95, sum by (le, broker_id) (rate(atelet_snapshot_upload_duration_seconds_bucket{broker_id=~\"$broker\"}[5m])))",
+              "legendFormat": "upload p95s {{broker_id}}"
+            },
+            {
+              "refId": "B",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "max by (broker_id) (atelet_snapshot_undurable_age_max_seconds{broker_id=~\"$broker\"})",
+              "legendFormat": "undurable age max {{broker_id}}"
+            },
+            {
+              "refId": "C",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (broker_id) (atelet_snapshot_upload_overdue_actors{broker_id=~\"$broker\"})",
+              "legendFormat": "overdue actors {{broker_id}}"
+            }
+          ]
+        },
+        {
+          "id": 13,
+          "type": "timeseries",
+          "title": "Substrate Local Filecache Size and Evictions",
+          "gridPos": { "x": 0, "y": 36, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": { "unit": "bytes" },
+            "overrides": [
+              {
+                "matcher": { "id": "byFrameRefID", "options": "B" },
+                "properties": [
+                  { "id": "unit", "value": "ops" },
+                  { "id": "custom.axisPlacement", "value": "right" }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (broker_id) (ate_filecache_size_bytes{broker_id=~\"$broker\"})",
+              "legendFormat": "filecache bytes {{broker_id}}"
+            },
+            {
+              "refId": "B",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (broker_id) (rate(ate_filecache_evictions_total{broker_id=~\"$broker\"}[5m]))",
+              "legendFormat": "evictions/s {{broker_id}}"
+            }
+          ]
+        },
+        {
+          "id": 14,
+          "type": "timeseries",
+          "title": "Kube API Server Latency p95 and Kube Gateway Tunnel RTT",
+          "gridPos": { "x": 12, "y": 36, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "red", "value": 1 }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.95, sum by (le, cluster, broker_id, verb) (rate(apiserver_request_duration_seconds_bucket{verb!~\"WATCH|CONNECT\"}[5m])))",
+              "legendFormat": "apiserver {{cluster}} {{broker_id}} {{verb}}"
+            },
+            {
+              "refId": "B",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "histogram_quantile(0.95, sum by (le, cluster_id) (rate(lots_kube_gateway_tunnel_rtt_seconds_bucket[5m])))",
+              "legendFormat": "kube_gateway_rtt {{cluster_id}}"
+            }
+          ]
+        },
+        {
+          "id": 15,
+          "type": "timeseries",
+          "title": "Kube API Server Errors and Inflight Requests",
+          "gridPos": { "x": 0, "y": 44, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": { "unit": "short" },
+            "overrides": [
+              {
+                "matcher": { "id": "byFrameRefID", "options": "A" },
+                "properties": [
+                  { "id": "unit", "value": "ops" },
+                  { "id": "custom.axisPlacement", "value": "right" }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (cluster, broker_id, code) (rate(apiserver_request_total{code=~\"5..\"}[5m]))",
+              "legendFormat": "5xx {{cluster}} {{broker_id}} {{code}}"
+            },
+            {
+              "refId": "B",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (cluster, broker_id, request_kind) (apiserver_current_inflight_requests)",
+              "legendFormat": "inflight {{cluster}} {{broker_id}} {{request_kind}}"
+            }
+          ]
+        },
+        {
+          "id": 16,
+          "type": "timeseries",
+          "title": "Kubernetes Node Pressure Conditions and Ready Status",
+          "gridPos": { "x": 12, "y": 44, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": { "unit": "short", "min": 0, "max": 1 },
+            "overrides": []
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "max by (k8s_node_name, broker_id, collector_source) (k8s_node_condition_memory_pressure)",
+              "legendFormat": "MemoryPressure {{k8s_node_name}}"
+            },
+            {
+              "refId": "B",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "max by (k8s_node_name, broker_id, collector_source) (k8s_node_condition_disk_pressure)",
+              "legendFormat": "DiskPressure {{k8s_node_name}}"
+            },
+            {
+              "refId": "C",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "max by (k8s_node_name, broker_id, collector_source) (k8s_node_condition_pid_pressure)",
+              "legendFormat": "PIDPressure {{k8s_node_name}}"
+            },
+            {
+              "refId": "D",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "max by (k8s_node_name, broker_id, collector_source) (k8s_node_condition_network_unavailable)",
+              "legendFormat": "NetworkUnavailable {{k8s_node_name}}"
+            },
+            {
+              "refId": "E",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "min by (k8s_node_name, broker_id, collector_source) (k8s_node_condition_ready)",
+              "legendFormat": "Ready {{k8s_node_name}}"
+            }
+          ]
+        },
+        {
+          "id": 17,
+          "type": "timeseries",
+          "title": "Host CPU and Memory Usage (cAdvisor)",
+          "gridPos": { "x": 0, "y": 52, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": { "unit": "percent", "min": 0, "max": 100 },
+            "overrides": []
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "100 * (sum by (broker_id, cluster) (rate(container_cpu_usage_seconds_total{id=\"/\"}[2m])) / clamp_min(sum by (broker_id, cluster) (machine_cpu_cores), 1e-9))",
+              "legendFormat": "cpu % {{cluster}} {{broker_id}}"
+            },
+            {
+              "refId": "B",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "100 * (sum by (broker_id, cluster) (container_memory_working_set_bytes{id=\"/\"}) / clamp_min(sum by (broker_id, cluster) (machine_memory_bytes), 1e-9))",
+              "legendFormat": "mem % {{cluster}} {{broker_id}}"
+            }
+          ]
+        },
+        {
+          "id": 18,
+          "type": "timeseries",
+          "title": "Host Disk, Filesystem and NIC Traffic (cAdvisor)",
+          "gridPos": { "x": 12, "y": 52, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": {
+            "defaults": { "unit": "Bps" },
+            "overrides": [
+              {
+                "matcher": { "id": "byFrameRefID", "options": "A" },
+                "properties": [
+                  { "id": "unit", "value": "percent" },
+                  { "id": "custom.axisPlacement", "value": "right" }
+                ]
+              },
+              {
+                "matcher": { "id": "byFrameRefID", "options": "B" },
+                "properties": [
+                  { "id": "unit", "value": "ops" },
+                  { "id": "custom.axisPlacement", "value": "right" }
+                ]
+              },
+              {
+                "matcher": { "id": "byFrameRefID", "options": "E" },
+                "properties": [
+                  { "id": "unit", "value": "ops" },
+                  { "id": "custom.axisPlacement", "value": "right" }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "100 * (sum by (broker_id, cluster) (container_fs_usage_bytes{id=\"/\",device=~\"/dev/(root|sd.*|nvme.*|vd.*|xvd.*)\"}) / clamp_min(sum by (broker_id, cluster) (container_fs_limit_bytes{id=\"/\",device=~\"/dev/(root|sd.*|nvme.*|vd.*|xvd.*)\"}), 1e-9))",
+              "legendFormat": "disk % {{cluster}} {{broker_id}}"
+            },
+            {
+              "refId": "B",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (broker_id, cluster) (rate({__name__=~\"container_fs_(reads|writes)_total\",id=\"/\",device=~\"/dev/(sd[a-z]+|nvme[0-9]+n[0-9]+|vd[a-z]+|xvd[a-z]+)\"}[2m]))",
+              "legendFormat": "disk iops {{cluster}} {{broker_id}}"
+            },
+            {
+              "refId": "C",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (broker_id, cluster) (rate(container_network_receive_bytes_total{id=\"/\",interface!~\"^(lo|veth.*|lxc.*|cilium.*|docker.*|cni.*|flannel.*|cali.*|tunl.*|wg.*)\"}[2m]))",
+              "legendFormat": "nic rx B/s {{cluster}} {{broker_id}}"
+            },
+            {
+              "refId": "D",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (broker_id, cluster) (rate(container_network_transmit_bytes_total{id=\"/\",interface!~\"^(lo|veth.*|lxc.*|cilium.*|docker.*|cni.*|flannel.*|cali.*|tunl.*|wg.*)\"}[2m]))",
+              "legendFormat": "nic tx B/s {{cluster}} {{broker_id}}"
+            },
+            {
+              "refId": "E",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "sum by (broker_id, cluster) (rate({__name__=~\"container_network_(receive|transmit)_(packets_dropped|errors)_total\",id=\"/\",interface!~\"^(lo|veth.*|lxc.*|cilium.*|docker.*|cni.*|flannel.*|cali.*|tunl.*|wg.*)\"}[2m]))",
+              "legendFormat": "nic drops/errs/s {{cluster}} {{broker_id}}"
+            }
+          ]
+        },
+        {
+          "id": 19,
+          "type": "table",
+          "title": "Release Build Provenance (lots_build_info)",
+          "gridPos": { "x": 0, "y": 60, "w": 12, "h": 6 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": { "defaults": {}, "overrides": [] },
+          "options": { "showHeader": true },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "max by (git_sha, bundle_seq, substrate_version, k8s_version) (lots_build_info)",
+              "instant": true
+            }
+          ]
+        },
+        {
+          "id": 20,
+          "type": "table",
+          "title": "Broker Hardware and Region Provenance (lots_broker_info)",
+          "gridPos": { "x": 12, "y": 60, "w": 12, "h": 6 },
+          "datasource": { "type": "prometheus", "uid": "mimir" },
+          "fieldConfig": { "defaults": {}, "overrides": [] },
+          "options": { "showHeader": true },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": { "type": "prometheus", "uid": "mimir" },
+              "expr": "max by (broker_id, region, cpu_model) (lots_broker_info{broker_id=~\"$broker\"})",
+              "instant": true
+            }
+          ]
+        }
+      ]
+    }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-alerting
+  namespace: lots
+data:
+  rules.yaml: |
+    apiVersion: 1
+    groups:
+    - orgId: 1
+      name: lots-slo-and-health
+      folder: Lots Alerts
+      interval: 1m
+      rules:
+      - uid: lots-session-start-p95-warn
+        title: Session Start p95 Breached 3s Warning
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+          family: session_start
+        annotations:
+          summary: Session start p95 latency breached 3s warning threshold
+          description: Warm, cold, or resume session start p95 reached {{ $values.B }}s for broker {{ $labels.broker_id }} ({{ $labels.start_kind }}).
+        data:
+        - refId: A
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: mimir
+          model:
+            expr: 'histogram_quantile(0.95, sum by (le, broker_id, start_kind) (rate(lots_session_start_duration_seconds_bucket{phase="ready_total",start_kind=~"warm|cold|resume"}[5m])))'
+            intervalMs: 15000
+            maxDataPoints: 43200
+            refId: A
+        - refId: B
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: __expr__
+          model:
+            type: reduce
+            expression: A
+            reducer: last
+            settings:
+              mode: dropNN
+            refId: B
+        - refId: C
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: __expr__
+          model:
+            type: math
+            expression: '$B >= 3'
+            refId: C
+      - uid: lots-wan-pg-overhead-p95-high
+        title: WAN PG Overhead p95 Exceeded 25ms
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+          family: pg_wan_overhead
+        annotations:
+          summary: WAN PostgreSQL tunnel overhead p95 exceeded 25ms
+          description: PG tunnel minus upstream RTT p95 reached {{ $values.B }}s on broker {{ $labels.broker_id }} ({{ $labels.target }}).
+        data:
+        - refId: A
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: mimir
+          model:
+            expr: '((histogram_quantile(0.95, sum by (le, broker_id, target) (rate(lots_pg_tunnel_rtt_seconds_bucket[5m]))) - (histogram_quantile(0.95, sum by (le, broker_id, target) (rate(lots_pgproxy_upstream_rtt_seconds_bucket[5m]))) >= 0)) or histogram_quantile(0.95, sum by (le, broker_id, target) (rate(lots_pg_tunnel_rtt_seconds_bucket[5m]))))'
+            intervalMs: 15000
+            maxDataPoints: 43200
+            refId: A
+        - refId: B
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: __expr__
+          model:
+            type: reduce
+            expression: A
+            reducer: last
+            settings:
+              mode: dropNN
+            refId: B
+        - refId: C
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: __expr__
+          model:
+            type: threshold
+            expression: B
+            conditions:
+            - evaluator:
+                type: gt
+                params: [0.025]
+              operator:
+                type: and
+              query:
+                params: [C]
+              reducer:
+                type: last
+              type: query
+            refId: C
+      - uid: lots-snapshot-undurable-age-high
+        title: Undurable Snapshot Age Exceeded 300s
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+          family: snapshot_durability
+        annotations:
+          summary: Local broker snapshot remained undurable past 300s
+          description: Max undurable snapshot age reached {{ $values.B }}s on broker {{ $labels.broker_id }}.
+        data:
+        - refId: A
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: mimir
+          model:
+            expr: 'max by (broker_id) (atelet_snapshot_undurable_age_max_seconds)'
+            intervalMs: 15000
+            maxDataPoints: 43200
+            refId: A
+        - refId: B
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: __expr__
+          model:
+            type: reduce
+            expression: A
+            reducer: last
+            settings:
+              mode: dropNN
+            refId: B
+        - refId: C
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: __expr__
+          model:
+            type: threshold
+            expression: B
+            conditions:
+            - evaluator:
+                type: gt
+                params: [300]
+              operator:
+                type: and
+              query:
+                params: [C]
+              reducer:
+                type: last
+              type: query
+            refId: C
+      - uid: lots-k8s-node-pressure-active
+        title: Kubernetes Node Pressure Condition Active
+        condition: C
+        for: 2m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+          family: k8s_node_pressure
+        annotations:
+          summary: Kubernetes node reported MemoryPressure, DiskPressure, PIDPressure, or NetworkUnavailable
+          description: Node {{ $labels.k8s_node_name }} reported an active pressure condition ({{ $labels.__name__ }}).
+        data:
+        - refId: A
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: mimir
+          model:
+            expr: 'max by (__name__, k8s_node_name, broker_id, collector_source) ({__name__=~"k8s_node_condition_(memory_pressure|disk_pressure|pid_pressure|network_unavailable)"})'
+            intervalMs: 15000
+            maxDataPoints: 43200
+            refId: A
+        - refId: B
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: __expr__
+          model:
+            type: reduce
+            expression: A
+            reducer: last
+            settings:
+              mode: dropNN
+            refId: B
+        - refId: C
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: __expr__
+          model:
+            type: threshold
+            expression: B
+            conditions:
+            - evaluator:
+                type: gt
+                params: [0]
+              operator:
+                type: and
+              query:
+                params: [C]
+              reducer:
+                type: last
+              type: query
+            refId: C
+      - uid: lots-k8s-node-not-ready
+        title: Kubernetes Node Not Ready
+        condition: C
+        for: 2m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+          family: k8s_node_ready
+        annotations:
+          summary: Kubernetes node reported Ready condition false
+          description: Node {{ $labels.k8s_node_name }} reported k8s_node_condition_ready == 0.
+        data:
+        - refId: A
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: mimir
+          model:
+            expr: 'min by (k8s_node_name, broker_id, collector_source) (k8s_node_condition_ready)'
+            intervalMs: 15000
+            maxDataPoints: 43200
+            refId: A
+        - refId: B
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: __expr__
+          model:
+            type: reduce
+            expression: A
+            reducer: last
+            settings:
+              mode: dropNN
+            refId: B
+        - refId: C
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: __expr__
+          model:
+            type: math
+            expression: '$B == 0'
+            refId: C
+      - uid: lots-kube-apiserver-p95-high
+        title: Kube API Server p95 Latency Exceeded 1s
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+          family: kube_apiserver
+        annotations:
+          summary: Kubernetes API server p95 request latency exceeded 1s
+          description: Kube API server p95 latency reached {{ $values.B }}s on cluster {{ $labels.cluster }} / broker {{ $labels.broker_id }}.
+        data:
+        - refId: A
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: mimir
+          model:
+            expr: 'histogram_quantile(0.95, sum by (le, cluster, broker_id) (rate(apiserver_request_duration_seconds_bucket{verb!~"WATCH|CONNECT"}[5m])))'
+            intervalMs: 15000
+            maxDataPoints: 43200
+            refId: A
+        - refId: B
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: __expr__
+          model:
+            type: reduce
+            expression: A
+            reducer: last
+            settings:
+              mode: dropNN
+            refId: B
+        - refId: C
+          relativeTimeRange:
+            from: 300
+            to: 0
+          datasourceUid: __expr__
+          model:
+            type: threshold
+            expression: B
+            conditions:
+            - evaluator:
+                type: gt
+                params: [1]
+              operator:
+                type: and
+              query:
+                params: [C]
+              reducer:
+                type: last
+              type: query
+            refId: C
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: grafana
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: grafana
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: grafana
+    spec:
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            preference:
+              matchExpressions:
+              - key: lots.dev/cp-role
+                operator: In
+                values: ["observability"]
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 472
+        runAsGroup: 472
+        fsGroup: 472
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: grafana
+        image: ${GRAFANA_IMAGE}
+        env:
+        - name: GF_SERVER_ROOT_URL
+          value: "${GRAFANA_ROOT_URL}"
+        - name: GF_SERVER_SERVE_FROM_SUB_PATH
+          value: "true"
+        - name: GF_PATHS_LOGS
+          value: "/tmp/grafana-logs"
+        - name: GF_AUTH_PROXY_ENABLED
+          value: "true"
+        - name: GF_AUTH_PROXY_HEADER_NAME
+          value: "X-WEBAUTH-USER"
+        - name: GF_AUTH_PROXY_HEADER_PROPERTY
+          value: "email"
+        - name: GF_AUTH_PROXY_AUTO_SIGN_UP
+          value: "true"
+        - name: GF_AUTH_PROXY_ENABLE_LOGIN_TOKEN
+          value: "false"
+        - name: GF_USERS_AUTO_ASSIGN_ORG_ROLE
+          value: "Admin"
+        - name: GF_AUTH_DISABLE_LOGIN_FORM
+          value: "true"
+        - name: GF_AUTH_BASIC_ENABLED
+          value: "false"
+        - name: GF_AUTH_ANONYMOUS_ENABLED
+          value: "false"
+        - name: GF_ANALYTICS_REPORTING_ENABLED
+          value: "false"
+        - name: GF_ANALYTICS_CHECK_FOR_UPDATES
+          value: "false"
+        - name: GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH
+          value: "/etc/grafana/dashboards/lots-platform.json"
+        ports:
+        - name: http
+          containerPort: 3000
+        readinessProbe:
+          httpGet:
+            path: /api/health
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /api/health
+            port: http
+          initialDelaySeconds: 30
+          periodSeconds: 15
+          failureThreshold: 6
+        resources:
+          requests:
+            cpu: 100m
+            memory: 192Mi
+          limits:
+            memory: 1536Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/grafana
+        - name: tmp
+          mountPath: /tmp
+        - name: provisioning-ds
+          mountPath: /etc/grafana/provisioning/datasources
+          readOnly: true
+        - name: provisioning-dash
+          mountPath: /etc/grafana/provisioning/dashboards
+          readOnly: true
+        - name: provisioning-alerting
+          mountPath: /etc/grafana/provisioning/alerting
+          readOnly: true
+        - name: dashboards
+          mountPath: /etc/grafana/dashboards
+          readOnly: true
+      volumes:
+      - name: data
+        emptyDir: {}
+      - name: tmp
+        emptyDir: {}
+      - name: provisioning-ds
+        configMap:
+          name: grafana-provisioning
+          items:
+          - key: datasources.yaml
+            path: datasources.yaml
+      - name: provisioning-dash
+        configMap:
+          name: grafana-provisioning
+          items:
+          - key: dashboards.yaml
+            path: dashboards.yaml
+      - name: provisioning-alerting
+        configMap:
+          name: grafana-alerting
+          items:
+          - key: rules.yaml
+            path: rules.yaml
+      - name: dashboards
+        configMap:
+          name: grafana-dashboards
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: grafana
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: grafana
+  ports:
+  - name: http
+    port: 3000
+    targetPort: http

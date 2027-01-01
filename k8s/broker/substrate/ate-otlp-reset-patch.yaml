@@ -1,0 +1,61 @@
+# Post-install strategic-merge patches for upstream Agent Substrate v1.1.0
+# overriding the GKE-only OTEL_EXPORTER_OTLP_ENDPOINT inherited from
+# ConfigMap/ate-otel-config (gke-managed-otel.svc.cluster.local:4317) on
+# bare-kubeadm broker clusters so ate-api-server and ate-controller do not
+# spam OTLP connection errors (D-Q4).
+#
+# Split via scripts/lib/k8s_helpers.py split-yaml-docs and applied by
+# scripts/platform.sh after Substrate v1.1.0 deploys into ate-system:
+#   kubectl -n ate-system patch deployment ate-api-server --type=strategic --patch-file patch-0.yaml
+#   kubectl -n ate-system patch deployment ate-controller --type=strategic --patch-file patch-1.yaml
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ate-api-server
+  namespace: ate-system
+spec:
+  template:
+    spec:
+      initContainers:
+      - name: objectstore-plugin
+        env:
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: ""
+        - name: OTEL_TRACES_EXPORTER
+          value: "none"
+        - name: OTEL_METRICS_EXPORTER
+          value: "none"
+        - name: OTEL_LOGS_EXPORTER
+          value: "none"
+      containers:
+      - name: ate-api-server
+        env:
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: ""
+        - name: OTEL_TRACES_EXPORTER
+          value: "none"
+        - name: OTEL_METRICS_EXPORTER
+          value: "none"
+        - name: OTEL_LOGS_EXPORTER
+          value: "none"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ate-controller
+  namespace: ate-system
+spec:
+  template:
+    spec:
+      containers:
+      - name: ate-controller
+        env:
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: ""
+        - name: OTEL_TRACES_EXPORTER
+          value: "none"
+        - name: OTEL_METRICS_EXPORTER
+          value: "none"
+        - name: OTEL_LOGS_EXPORTER
+          value: "none"

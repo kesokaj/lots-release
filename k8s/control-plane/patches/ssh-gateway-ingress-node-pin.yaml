@@ -1,0 +1,14 @@
+# Strategic-merge patch pinning Deployment/ssh-gateway onto the node labeled
+# lots.dev/ingress=true when --ingress-external-ip is enabled, ensuring
+# Service/ssh-gateway (externalTrafficPolicy: Local) routes port 2222 traffic
+# directly to ssh-gateway without cross-node drops on multi-node CP clusters.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ssh-gateway
+  namespace: lots
+spec:
+  template:
+    spec:
+      nodeSelector:
+        lots.dev/ingress: "true"

@@ -1,0 +1,31 @@
+# Control Plane PodCertificateRequest signer (ADR-028): zero pod ingress
+# (kubelet probes on :8085 bypass pod NetworkPolicy); reaches cluster DNS (53)
+# and TCP 443/6443 for kube-apiserver only. Matches the lots-updater-control-plane
+# pattern to stay Kubernetes-agnostic across K3s/kubeadm/managed clusters while
+# blocking PostgreSQL (5432), SeaweedFS (8333), Zot (5000), and Portal ports.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: lots-podcert-signer-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: lots-podcert-signer
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 6443

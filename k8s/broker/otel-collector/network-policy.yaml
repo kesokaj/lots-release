@@ -1,0 +1,134 @@
+# Default-deny + minimal ingress/egress for the stateless broker otel-collector
+# in namespace otel-system. Exports OTLP HTTP strictly to
+# broker-gateway-sandbox.broker-gateway.svc.cluster.local:4318.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: otel-system
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: broker-otel-collector
+  namespace: otel-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: otel-collector
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: taskd
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: broker-gateway
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: agent-sessions
+    ports:
+    - protocol: TCP
+      port: 4317
+    - protocol: TCP
+      port: 4318
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: otel-logs
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: otel-collector-logs
+    ports:
+    - protocol: TCP
+      port: 4318
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: broker-gateway
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: broker-gateway
+    ports:
+    - protocol: TCP
+      port: 4318
+  # Local Kubernetes API for k8s_events, k8s_cluster, and node cAdvisor/kubelet proxy scrapes.
+  - ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 6443
+  # Prometheus pod scraping in broker namespaces.
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: taskd
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: broker-gateway
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: agent-sessions
+---
+# Default-deny + minimal egress for the broker filelog DaemonSet in namespace
+# otel-logs: zero ingress; egress strictly to kube-system DNS (:53) and
+# otel-system/otel-collector OTLP HTTP (:4318).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: otel-logs
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: broker-otel-collector-logs
+  namespace: otel-logs
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: otel-collector-logs
+  policyTypes: [Ingress, Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: otel-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: otel-collector
+    ports:
+    - protocol: TCP
+      port: 4318

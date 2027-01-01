@@ -1,0 +1,19 @@
+# Merge patch restricting svc/portal to ClusterIP so portal is reachable
+# only via Caddy + oauth2-proxy (or port-forward when ingress is disabled),
+# preserving the ADR-020 broker-ingress (:8089) listener port for Caddy and
+# the ADR-028 internal-mtls (:8445) listener port for lots-updater/kube-gateway.
+spec:
+  type: ClusterIP
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+    protocol: TCP
+  - name: broker-ingress
+    port: 8089
+    targetPort: broker-ingress
+    protocol: TCP
+  - name: internal-mtls
+    port: 8445
+    targetPort: internal-mtls
+    protocol: TCP

@@ -1,0 +1,954 @@
+# Portable, Pod-Security-restricted Caddy ingress in the control-plane cluster.
+# Terminates automatic Let's Encrypt HTTPS for ${PORTAL_DOMAIN}, enforces Google
+# OAuth via oauth2-proxy forward_auth, strips untrusted client auth headers,
+# forwards verified ID tokens in X-Auth-Request-Id-Token, and proxies WebSockets
+# and SSE streams to the in-cluster portal Service.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: caddy
+  namespace: lots
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: caddy-config
+  namespace: lots
+data:
+  Caddyfile: |
+    {
+        admin off
+        http_port 8080
+        https_port 8443
+        auto_https disable_redirects
+        servers {
+            timeouts {
+                # Bound header reads against slowloris; intentionally leave
+                # read_body and write unlimited so WebSockets, SSE streams, and
+                # 20m /cp/pg/* proxy streams are never prematurely truncated.
+                read_header 10s
+                idle 5m
+            }
+        }
+        on_demand_tls {
+            ask http://portal.lots.svc.cluster.local:80/internal/tls/ask
+        }
+    }
+
+    http://${PORTAL_DOMAIN}:8080 {
+        redir https://${PORTAL_DOMAIN}{uri} 308
+    }
+
+    https://${PORTAL_DOMAIN}:8443 {
+        # Strip untrusted client auth, mTLS, and peer-hop headers uniformly before routing.
+        request_header -X-Auth-Request-Id-Token
+        request_header -X-Auth-Request-User
+        request_header -X-Auth-Request-Email
+        request_header -X-Auth-Request-Access-Token
+        request_header -X-Forwarded-User
+        request_header -X-Forwarded-Email
+        request_header -X-Forwarded-Access-Token
+        request_header -X-WEBAUTH-USER
+        request_header -X-Lots-Client-Cert-*
+        request_header -X-Lots-Peer-Hop
+        request_header -X-Lots-Client-Region
+        request_header -CF-IPCountry
+
+        # Explicitly allowlist only browser-facing oauth2-proxy endpoints;
+        # all other /oauth2/* routes (/oauth2/auth, /oauth2/userinfo,
+        # /oauth2/sign_in, static assets, etc.) return 404 by default.
+        handle /oauth2/* {
+            @oauth2_public path /oauth2/start /oauth2/callback /oauth2/sign_out
+            handle @oauth2_public {
+                header {
+                    Strict-Transport-Security "max-age=31536000"
+                    X-Content-Type-Options "nosniff"
+                    X-Frame-Options "SAMEORIGIN"
+                    Referrer-Policy "same-origin"
+                }
+                reverse_proxy oauth2-proxy.lots.svc.cluster.local:4180
+            }
+            handle {
+                header {
+                    Strict-Transport-Security "max-age=31536000"
+                    X-Content-Type-Options "nosniff"
+                    X-Frame-Options "SAMEORIGIN"
+                    Referrer-Policy "same-origin"
+                }
+                respond 404
+            }
+        }
+
+        @clear {
+            method GET HEAD
+            path /launch
+            query gcp-iap-mode=CLEAR_LOGIN_COOKIE
+        }
+        handle @clear {
+            header {
+                Strict-Transport-Security "max-age=31536000"
+                X-Content-Type-Options "nosniff"
+                X-Frame-Options "SAMEORIGIN"
+                Referrer-Policy "same-origin"
+                Cache-Control "no-store"
+            }
+            @clear_with_code vars_regexp clear_code {http.request.uri.query.code} ^([A-Za-z0-9._-]{1,64})$
+            handle @clear_with_code {
+                rewrite * /oauth2/sign_out?rd=/login%3Fcode%3D{re.clear_code.1}
+                reverse_proxy oauth2-proxy.lots.svc.cluster.local:4180
+            }
+            handle {
+                rewrite * /oauth2/sign_out?rd=/login
+                reverse_proxy oauth2-proxy.lots.svc.cluster.local:4180
+            }
+        }
+
+        # Signed-in visitors opening /, /login, or /login/ validate their OAuth
+        # session cookie via oauth2-proxy so Portal receives
+        # X-Auth-Request-Id-Token and redirects straight to /sessions instead of
+        # stranding them on the static login page.
+        @home_with_cookie {
+            method GET HEAD
+            path / /login /login/
+            header_regexp Cookie "(?i)(?:^|;\s*)__Host-lots_oauth[^=]*="
+        }
+        handle @home_with_cookie {
+            route {
+                request_header -X-Auth-Request-Id-Token
+                request_header -X-Auth-Request-User
+                request_header -X-Auth-Request-Email
+                request_header -X-Auth-Request-Access-Token
+                request_header -X-Forwarded-User
+                request_header -X-Forwarded-Email
+                request_header -X-Forwarded-Access-Token
+                request_header -X-WEBAUTH-USER
+
+                forward_auth oauth2-proxy.lots.svc.cluster.local:4180 {
+                    uri /oauth2/auth
+                    copy_headers {
+                        Authorization>X-Auth-Request-Id-Token
+                    }
+
+                    @home_unauth status 401
+                    handle_response @home_unauth {
+                        @was_home path /
+                        handle @was_home {
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "strict-origin-when-cross-origin"
+                            redir * /login{uri} 302
+                        }
+                        handle {
+                            reverse_proxy portal.lots.svc.cluster.local:80
+                        }
+                    }
+
+                    @home_forbidden status 403
+                    handle_response @home_forbidden {
+                        @already_denied {
+                            path /login /login/
+                            query denied=*
+                        }
+                        handle @already_denied {
+                            reverse_proxy portal.lots.svc.cluster.local:80
+                        }
+                        handle {
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "strict-origin-when-cross-origin"
+                            redir * /login?denied=1 302
+                        }
+                    }
+                }
+
+                reverse_proxy portal.lots.svc.cluster.local:80
+            }
+        }
+
+        @public {
+            method GET HEAD
+            path / /login /login/* /healthz
+        }
+        handle @public {
+            reverse_proxy portal.lots.svc.cluster.local:80
+        }
+
+        @public_bad_method {
+            not method GET HEAD
+            path / /login /login/* /healthz
+        }
+        handle @public_bad_method {
+            header {
+                Strict-Transport-Security "max-age=31536000"
+                X-Content-Type-Options "nosniff"
+                X-Frame-Options "SAMEORIGIN"
+                Referrer-Policy "same-origin"
+            }
+            respond 405
+        }
+
+        # Token-gated unauthenticated cluster adoption routes (ADR-020 / D11):
+        # bypass oauth2-proxy, suppress access logging so adoption URL paths never
+        # enter logs, strip all untrusted auth/identity headers, and delegate
+        # per-IP rate limiting and 64 KiB body caps to Portal Go middleware.
+        @adopt_any path /adopt /adopt/*
+        log_skip @adopt_any
+        handle @adopt_any {
+            header {
+                defer
+                Strict-Transport-Security "max-age=31536000"
+                Cache-Control "no-store"
+                Referrer-Policy "no-referrer"
+                X-Content-Type-Options "nosniff"
+                X-Frame-Options "DENY"
+            }
+            # Strip all untrusted auth, identity, and forwarded headers before
+            # routing into reverse_proxy so the stamped single-hop
+            # X-Forwarded-For and X-Forwarded-Proto are never deleted.
+            request_header -X-Auth-Request-*
+            request_header -X-Goog-*
+            request_header -X-Forwarded-*
+            request_header -X-WEBAUTH-USER
+            request_header -X-Lots-*
+            request_header -Authorization
+            request_header -Cookie
+            @adopt_yaml {
+                method GET HEAD
+                path_regexp adopt_yaml ^/adopt/[A-Za-z0-9_-]{32,64}\.yaml$
+            }
+            @adopt_reg {
+                method POST
+                path_regexp adopt_reg ^/adopt/[A-Za-z0-9_-]{32,64}/register$
+            }
+            @adopt_valid path_regexp adopt_valid ^/adopt/[A-Za-z0-9_-]{32,64}(?:\.yaml|/register)$
+            handle @adopt_yaml {
+                reverse_proxy portal.lots.svc.cluster.local:80 {
+                    header_up X-Forwarded-For {http.request.remote.host}
+                    header_up X-Forwarded-Proto https
+                }
+            }
+            handle @adopt_reg {
+                reverse_proxy portal.lots.svc.cluster.local:80 {
+                    header_up X-Forwarded-For {http.request.remote.host}
+                    header_up X-Forwarded-Proto https
+                }
+            }
+            handle @adopt_valid {
+                respond 405
+            }
+            handle {
+                respond 404
+            }
+        }
+
+        # Read-only broker OCI pull-through proxy (ADR-025): bypasses oauth2-proxy,
+        # suppresses access logging so pull paths and Basic credentials never enter
+        # logs, strips untrusted auth/identity/forwarded/cookie headers while
+        # preserving Authorization, enforces strict OCI v2 GET/HEAD grammar, and
+        # transfers blobs from Portal over buffered HTTP/1.1.
+        @oci_pull path /v2 /v2/*
+        log_skip @oci_pull
+        handle @oci_pull {
+            header {
+                defer
+                Strict-Transport-Security "max-age=31536000"
+                Cache-Control "no-store"
+                X-Content-Type-Options "nosniff"
+                X-Frame-Options "DENY"
+                Referrer-Policy "no-referrer"
+            }
+            request_header -X-Auth-Request-*
+            request_header -X-Goog-*
+            request_header -X-Forwarded-*
+            request_header -Forwarded
+            request_header -X-WEBAUTH-USER
+            request_header -X-Lots-*
+            request_header -Cookie
+            request_header -Proxy-Authorization
+            @oci_pull_read {
+                method GET HEAD
+                path_regexp oci_pull_read ^/v2(?:/?|/(?:[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*/)+(?:manifests|blobs)/[A-Za-z0-9_][A-Za-z0-9_.:-]*)$
+            }
+            @oci_pull_valid path_regexp oci_pull_valid ^/v2(?:/?|/(?:[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*/)+(?:manifests|blobs)/[A-Za-z0-9_][A-Za-z0-9_.:-]*)$
+            handle @oci_pull_read {
+                reverse_proxy portal.lots.svc.cluster.local:80 {
+                    header_up X-Forwarded-For {http.request.remote.host}
+                    header_up X-Forwarded-Proto https
+                    transport http {
+                        versions 1.1
+                        response_header_timeout 30s
+                    }
+                }
+            }
+            handle @oci_pull_valid {
+                header Allow "GET, HEAD"
+                respond 405
+            }
+            handle {
+                respond 404
+            }
+        }
+
+        # Block external access to Portal's internal authz routes.
+        @internal path /internal /internal/*
+        handle @internal {
+            header {
+                Strict-Transport-Security "max-age=31536000"
+                X-Content-Type-Options "nosniff"
+                X-Frame-Options "SAMEORIGIN"
+                Referrer-Policy "same-origin"
+            }
+            respond 404
+        }
+
+        # Programmatic Bearer token API v1 (D7 / D12): bypasses oauth2-proxy
+        # forward_auth so clients receive JSON 401/403 instead of OAuth HTML
+        # redirects, while unconditionally stripping untrusted identity headers.
+        @api_token path /api/v1/*
+        handle @api_token {
+            reverse_proxy portal.lots.svc.cluster.local:80 {
+                header_up -X-Auth-Request-*
+                header_up -X-Goog-*
+                header_up -X-Forwarded-User
+                header_up -X-Forwarded-Email
+                header_up -X-Forwarded-Access-Token
+                header_up -X-WEBAUTH-USER
+                header_up -X-Lots-Portal
+                header_up -X-Lots-Client-Region
+                header_up -CF-IPCountry
+                flush_interval -1
+            }
+        }
+
+        # Remote Kubernetes API gateway (ADR-021): bypasses oauth2-proxy
+        # forward_auth so kubectl receives Kubernetes JSON 401/403 responses,
+        # strips untrusted impersonation/identity/forwarded headers and cookies
+        # above reverse_proxy, stamps single-hop X-Forwarded-For/Proto, and
+        # enforces HTTP/1.1 + immediate flush for watch/logs/exec/SPDY streams.
+        @kube_gateway path /k8s/clusters/*
+        handle @kube_gateway {
+            header {
+                defer
+                Strict-Transport-Security "max-age=31536000"
+                X-Content-Type-Options "nosniff"
+            }
+            request_header -Impersonate-*
+            request_header -X-Remote-*
+            request_header -X-Auth-Request-*
+            request_header -X-Goog-*
+            request_header -X-Forwarded-*
+            request_header -Forwarded
+            request_header -X-WEBAUTH-USER
+            request_header -X-Lots-*
+            request_header -Cookie
+            request_header -Proxy-Authorization
+            reverse_proxy kube-gateway.lots.svc.cluster.local:8086 {
+                header_up X-Forwarded-For {http.request.remote.host}
+                header_up X-Forwarded-Proto https
+                transport http {
+                    versions 1.1
+                    dial_timeout 5s
+                    response_header_timeout 30s
+                }
+                flush_interval -1
+            }
+        }
+
+        @grafana path /grafana /grafana/*
+        handle @grafana {
+            route {
+                # Strip untrusted client headers before forward_auth.
+                request_header -X-Auth-Request-Id-Token
+                request_header -X-Auth-Request-User
+                request_header -X-Auth-Request-Email
+                request_header -X-Auth-Request-Access-Token
+                request_header -X-Forwarded-User
+                request_header -X-Forwarded-Email
+                request_header -X-Forwarded-Access-Token
+                request_header -X-WEBAUTH-USER
+
+                forward_auth oauth2-proxy.lots.svc.cluster.local:4180 {
+                    uri /oauth2/auth
+                    copy_headers {
+                        Authorization>X-Auth-Request-Id-Token
+                    }
+
+                    @unauth status 401
+                    handle_response @unauth {
+                        @grafana_api path /grafana/api/*
+                        handle @grafana_api {
+                            header Content-Type application/json
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "same-origin"
+                            respond `{"error":"Sign in required"}` 401
+                        }
+                        handle {
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "same-origin"
+                            redir * /oauth2/start?rd=/grafana/ 302
+                        }
+                    }
+
+                    @forbidden status 403
+                    handle_response @forbidden {
+                        @grafana_api path /grafana/api/*
+                        handle @grafana_api {
+                            header Content-Type application/json
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "same-origin"
+                            respond `{"error":"Account not authorized"}` 403
+                        }
+                        handle {
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "same-origin"
+                            redir * /login?denied=1 302
+                        }
+                    }
+                }
+
+                # Enforce dynamic admin policy via Portal (verifies Google ID
+                # token + live PVC Access Policy and returns verified email in
+                # X-WEBAUTH-USER).
+                forward_auth portal.lots.svc.cluster.local:80 {
+                    uri /internal/authz/admin
+                    copy_headers {
+                        X-WEBAUTH-USER
+                    }
+
+                    @admin_unauth status 401
+                    handle_response @admin_unauth {
+                        @grafana_api path /grafana/api/*
+                        handle @grafana_api {
+                            header Content-Type application/json
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "same-origin"
+                            respond `{"error":"Sign in required"}` 401
+                        }
+                        handle {
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "same-origin"
+                            redir * /oauth2/start?rd=/grafana/ 302
+                        }
+                    }
+
+                    @admin_denied status 403
+                    handle_response @admin_denied {
+                        @grafana_api path /grafana/api/*
+                        handle @grafana_api {
+                            header Content-Type application/json
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "same-origin"
+                            respond `{"error":"Admin access required"}` 403
+                        }
+                        handle {
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "same-origin"
+                            respond "Forbidden: admin access required." 403
+                        }
+                    }
+                }
+
+                # Strip OIDC credentials and OAuth session cookies before proxying
+                # to Grafana so Grafana receives only X-WEBAUTH-USER.
+                request_header -X-Auth-Request-Id-Token
+                request_header -Authorization
+                header {
+                    Strict-Transport-Security "max-age=31536000"
+                    X-Content-Type-Options "nosniff"
+                    X-Frame-Options "SAMEORIGIN"
+                    Referrer-Policy "same-origin"
+                }
+                reverse_proxy grafana.lots.svc.cluster.local:3000 {
+                    header_up -X-Auth-Request-Id-Token
+                    header_up -Authorization
+                    header_up Cookie "(?:^|;\s*)__Host-lots_oauth[^=]*=[^;]*" ""
+                    header_up Cookie "^(?:;\s*)+" ""
+                    flush_interval -1
+                }
+            }
+        }
+
+        handle {
+            route {
+                # Strip untrusted client headers before forward_auth.
+                request_header -X-Auth-Request-Id-Token
+                request_header -X-Auth-Request-User
+                request_header -X-Auth-Request-Email
+                request_header -X-Auth-Request-Access-Token
+                request_header -X-Forwarded-User
+                request_header -X-Forwarded-Email
+                request_header -X-Forwarded-Access-Token
+                request_header -X-WEBAUTH-USER
+                request_header -X-Lots-Client-Region
+                request_header -CF-IPCountry
+
+                forward_auth oauth2-proxy.lots.svc.cluster.local:4180 {
+                    uri /oauth2/auth
+                    copy_headers {
+                        Authorization>X-Auth-Request-Id-Token
+                    }
+
+                    @unauth status 401
+                    handle_response @unauth {
+                        @app_handoff path /api/me/app-handoff /api/me/app-handoff/*
+                        @api path /api/*
+                        @identity {
+                            path /launch
+                            query gcp-iap-mode=IDENTITY
+                        }
+                        handle @app_handoff {
+                            @safe_handoff vars_regexp {http.request.uri.path} ^/api/me/app-handoff/svc-[a-z0-9-]+(/[A-Za-z0-9_-]+)?$
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "strict-origin-when-cross-origin"
+                            handle @safe_handoff {
+                                redir * /oauth2/start?rd={http.request.uri.path} 302
+                            }
+                            handle {
+                                redir * /oauth2/start?rd=/launch 302
+                            }
+                        }
+                        handle @api {
+                            header Content-Type application/json
+                            header X-Goog-IAP-Generated-Response true
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "same-origin"
+                            respond `{"error":"Sign in required"}` 401
+                        }
+                        handle @identity {
+                            header Content-Type application/json
+                            header X-Goog-IAP-Generated-Response true
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "same-origin"
+                            respond `{"error":"Sign in required"}` 401
+                        }
+                        handle {
+                            @safe_rd vars_regexp {http.request.uri.path} ^(/[A-Za-z0-9_.-]+)*/?$
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "strict-origin-when-cross-origin"
+                            handle @safe_rd {
+                                redir * /oauth2/start?rd={http.request.uri.path} 302
+                            }
+                            handle {
+                                redir * /oauth2/start?rd=/launch 302
+                            }
+                        }
+                    }
+
+                    @forbidden status 403
+                    handle_response @forbidden {
+                        @app_handoff path /api/me/app-handoff /api/me/app-handoff/*
+                        @api path /api/*
+                        @identity {
+                            path /launch
+                            query gcp-iap-mode=IDENTITY
+                        }
+                        handle @app_handoff {
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "strict-origin-when-cross-origin"
+                            redir * /login?denied=1 302
+                        }
+                        handle @api {
+                            header Content-Type application/json
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "same-origin"
+                            respond `{"error":"Account not authorized"}` 403
+                        }
+                        handle @identity {
+                            header Content-Type application/json
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "same-origin"
+                            respond `{"error":"Account not authorized"}` 403
+                        }
+                        handle {
+                            header Strict-Transport-Security "max-age=31536000"
+                            header X-Content-Type-Options "nosniff"
+                            header X-Frame-Options "SAMEORIGIN"
+                            header Referrer-Policy "strict-origin-when-cross-origin"
+                            redir * /login?denied=1 302
+                        }
+                    }
+                }
+
+                # Split streaming routes (WebSocket upgrades, SSE streams, and
+                # explicit Portal terminal/display/event/stream paths) onto
+                # flush_interval -1 while keeping normal HTTP/static/JSON/download
+                # routes buffered. Portal emits Referrer-Policy:
+                # strict-origin-when-cross-origin on SPA routes and no-referrer
+                # on /preview/* and *.app.* isolated origins.
+                @portal_ws {
+                    header_regexp Connection (?i)\bupgrade\b
+                    header Upgrade *
+                }
+                @portal_sse header_regexp Accept (?i)text/event-stream
+                @portal_stream_paths path /api/events /api/me/sessions/*/terminal /api/me/sessions/*/display /api/admin/sessions/*/terminal /api/admin/sessions/*/display /api/admin/storage/stream /api/admin/kubernetes/stream
+                handle @portal_ws {
+                    reverse_proxy portal.lots.svc.cluster.local:80 {
+                        flush_interval -1
+                    }
+                }
+                handle @portal_sse {
+                    reverse_proxy portal.lots.svc.cluster.local:80 {
+                        flush_interval -1
+                    }
+                }
+                handle @portal_stream_paths {
+                    reverse_proxy portal.lots.svc.cluster.local:80 {
+                        flush_interval -1
+                    }
+                }
+                handle {
+                    reverse_proxy portal.lots.svc.cluster.local:80
+                }
+            }
+        }
+    }
+
+    http://*.${APP_DOMAIN}:8080 {
+        redir https://{host}{uri} 308
+    }
+
+    # Mode 3 isolated per-session wildcard origin (ADR-003 / D12).
+    # Bypasses oauth2-proxy completely so __Host-lots_oauth never crosses onto
+    # sandbox app origins; Portal enforces __Host-lots_app scoped per session.
+    https://*.${APP_DOMAIN}:8443 {
+        import /etc/caddy/wildcard-tls.caddy
+
+        # Strip ALL untrusted client auth and identity headers before proxying.
+        request_header -X-Auth-Request-Id-Token
+        request_header -X-Auth-Request-User
+        request_header -X-Auth-Request-Email
+        request_header -X-Auth-Request-Access-Token
+        request_header -X-Auth-Request-Groups
+        request_header -X-Auth-Request-Preferred-Username
+        request_header -X-Forwarded-User
+        request_header -X-Forwarded-Email
+        request_header -X-Forwarded-Access-Token
+        request_header -X-WEBAUTH-USER
+        request_header -X-Goog-IAP-JWT-Assertion
+        request_header -X-Goog-Authenticated-User-Email
+        request_header -X-Goog-Authenticated-User-Id
+        request_header -X-Lots-Portal
+        request_header -X-Lots-Client-Cert-*
+        request_header -X-Lots-Peer-Hop
+        request_header -X-Lots-Client-Region
+        request_header -CF-IPCountry
+
+        # Defense-in-depth: block external access to Portal's /internal/* routes
+        # on isolated wildcard app origins as well as PORTAL_DOMAIN.
+        @internal path /internal /internal/*
+        handle @internal {
+            header {
+                Strict-Transport-Security "max-age=31536000"
+                X-Content-Type-Options "nosniff"
+                X-Frame-Options "SAMEORIGIN"
+                Referrer-Policy "same-origin"
+            }
+            respond 404
+        }
+
+        # Split WebSocket upgrades and SSE streams onto flush_interval -1 while
+        # keeping normal HTTP/static/JSON/download routes buffered, preserving
+        # Host/forwarded headers and OAuth cookie stripping on every branch.
+        @app_ws {
+            header_regexp Connection (?i)\bupgrade\b
+            header Upgrade *
+        }
+        @app_sse header_regexp Accept (?i)text/event-stream
+        handle @app_ws {
+            reverse_proxy portal.lots.svc.cluster.local:80 {
+                header_up Host {http.request.host}
+                header_up X-Forwarded-Host {http.request.host}
+                header_up X-Forwarded-Proto https
+                header_up Cookie "(?i)(?:^|;\s*)__Host-lots_oauth[^=]*=[^;]*" ""
+                header_up Cookie "(?i)(?:^|;\s*)_oauth2_proxy[^=]*=[^;]*" ""
+                header_up Cookie "^(?:;\s*)+" ""
+                flush_interval -1
+            }
+        }
+        handle @app_sse {
+            reverse_proxy portal.lots.svc.cluster.local:80 {
+                header_up Host {http.request.host}
+                header_up X-Forwarded-Host {http.request.host}
+                header_up X-Forwarded-Proto https
+                header_up Cookie "(?i)(?:^|;\s*)__Host-lots_oauth[^=]*=[^;]*" ""
+                header_up Cookie "(?i)(?:^|;\s*)_oauth2_proxy[^=]*=[^;]*" ""
+                header_up Cookie "^(?:;\s*)+" ""
+                flush_interval -1
+            }
+        }
+        handle {
+            reverse_proxy portal.lots.svc.cluster.local:80 {
+                header_up Host {http.request.host}
+                header_up X-Forwarded-Host {http.request.host}
+                header_up X-Forwarded-Proto https
+                header_up Cookie "(?i)(?:^|;\s*)__Host-lots_oauth[^=]*=[^;]*" ""
+                header_up Cookie "(?i)(?:^|;\s*)_oauth2_proxy[^=]*=[^;]*" ""
+                header_up Cookie "^(?:;\s*)+" ""
+            }
+        }
+    }
+
+    # Dedicated public TLS 1.3 mTLS broker-authenticated vhost (ADR-020 / D11).
+    # Requires client certificates signed by the control-plane Broker CA, strips
+    # untrusted identity/cert/peer-hop headers before routing, forwards the
+    # verified client URI SAN in X-Lots-Client-Cert-San and unsigned decimal
+    # serial in X-Lots-Client-Cert-Serial, and routes ONLY
+    # explicit broker paths to Portal's Caddy-only :8089 listener.
+    https://${BROKER_DOMAIN}:8443 {
+        tls {
+            protocols tls1.3
+            client_auth {
+                mode require_and_verify
+                trust_pool file /etc/caddy/broker-ca/ca.crt
+            }
+        }
+
+        # Strip untrusted browser/IAP identity, cert-SAN, and peer-hop headers
+        # before routing while preserving X-Lots-Broker-JWT, X-Lots-Actor-Jwt,
+        # X-Lots-Service-Token, and Authorization.
+        request_header -X-Lots-Client-Cert-*
+        request_header -X-Lots-Peer-Hop
+        request_header -X-Lots-Client-Region
+        request_header -CF-IPCountry
+        request_header -X-Auth-Request-*
+        request_header -X-Goog-*
+        request_header -X-Forwarded-User
+        request_header -X-Forwarded-Email
+        request_header -X-Forwarded-Access-Token
+        request_header -X-WEBAUTH-USER
+        request_header -X-Lots-Portal
+
+        # Outbound reverse tunnel WebSocket upgrades (broker-gateway and
+        # lots-agent kube-apiserver tunnel) require HTTP/1.1 upstream and must
+        # precede @broker_paths.
+        @revtunnel_ws path /cp/tunnel /cp/agent/tunnel
+        handle @revtunnel_ws {
+            reverse_proxy portal.lots.svc.cluster.local:8089 {
+                header_up X-Lots-Client-Cert-San {http.request.tls.client.san.uris.0}
+                header_up X-Lots-Client-Cert-Serial {http.request.tls.client.serial}
+                transport http {
+                    versions 1.1
+                    dial_timeout 5s
+                    response_header_timeout 30s
+                }
+                flush_interval -1
+            }
+        }
+
+        # Bulk S3 snapshot/blob traffic bypasses HTTP/2 flow-control BDP
+        # starvation and per-chunk flush overhead; must precede @broker_paths.
+        @cp_s3 path /cp/s3 /cp/s3/*
+        handle @cp_s3 {
+            reverse_proxy portal.lots.svc.cluster.local:8089 {
+                header_up X-Lots-Client-Cert-San {http.request.tls.client.san.uris.0}
+                header_up X-Lots-Client-Cert-Serial {http.request.tls.client.serial}
+                transport http {
+                    versions 1.1
+                    dial_timeout 5s
+                    response_header_timeout 60s
+                }
+            }
+        }
+
+        # Bulk Git Smart HTTP packfile transfers bypass HTTP/2 flow-control BDP
+        # starvation and per-chunk flush overhead; must precede @broker_paths.
+        @cp_git path /cp/git-gateway /cp/git-gateway/*
+        handle @cp_git {
+            reverse_proxy portal.lots.svc.cluster.local:8089 {
+                header_up X-Lots-Client-Cert-San {http.request.tls.client.san.uris.0}
+                header_up X-Lots-Client-Cert-Serial {http.request.tls.client.serial}
+                transport http {
+                    versions 1.1
+                    dial_timeout 5s
+                    response_header_timeout 60s
+                }
+            }
+        }
+
+        # Explicit broker routes keep CP-only internal endpoints (/internal/ssh-tunnel, /internal/kube-*, /internal/updater/*, /internal/authz/*) closed.
+        @broker_paths path /internal/brokers/heartbeat /internal/brokers/jwks /creds/v1/* /internal/internal-policy /internal/internal-policy/stats /internal/sandbox/* /internal/workers/drain-node /cp/*
+        handle @broker_paths {
+            # Leave read/write transport timeouts unlimited so 20m bidirectional
+            # /cp/pg/* HTTP/2 streams stay open across idle queries.
+            # HTTP/2 sizing note: each broker can hold up to 80 PG streams
+            # (32 ax + 48 ate); 2 brokers = 160 concurrent PG streams vs Go's
+            # default HTTP/2 MaxConcurrentStreams of 250 per h2c connection
+            # (4+ brokers exceed 250 streams per h2c connection).
+            reverse_proxy portal.lots.svc.cluster.local:8089 {
+                header_up X-Lots-Client-Cert-San {http.request.tls.client.san.uris.0}
+                header_up X-Lots-Client-Cert-Serial {http.request.tls.client.serial}
+                transport http {
+                    versions h2c 1.1
+                    dial_timeout 5s
+                    response_header_timeout 30s
+                }
+                flush_interval -1
+            }
+        }
+
+        handle {
+            respond 404
+        }
+    }
+  wildcard-tls.caddy: |
+    ${CADDY_WILDCARD_TLS}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: caddy
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: caddy
+spec:
+  serviceName: caddy
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: caddy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: caddy
+    spec:
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      serviceAccountName: caddy
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: caddy
+        image: ${CADDY_IMAGE}
+        env:
+        - name: XDG_DATA_HOME
+          value: /data
+        - name: XDG_CONFIG_HOME
+          value: /config
+        ports:
+        - name: http
+          containerPort: 8080
+        - name: https
+          containerPort: 8443
+        readinessProbe:
+          tcpSocket:
+            port: http
+          initialDelaySeconds: 2
+          periodSeconds: 5
+        livenessProbe:
+          tcpSocket:
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          failureThreshold: 6
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+            # Official caddy:2.11-alpine sets cap_net_bind_service=ep on
+            # /usr/bin/caddy; keeping NET_BIND_SERVICE (the sole capability
+            # permitted under Pod Security restricted) prevents EPERM on exec
+            # under allowPrivilegeEscalation: false.
+            add: [NET_BIND_SERVICE]
+        volumeMounts:
+        - name: caddyfile
+          mountPath: /etc/caddy
+          readOnly: true
+        - name: broker-ca
+          mountPath: /etc/caddy/broker-ca
+          readOnly: true
+        - name: config
+          mountPath: /config
+        - name: data
+          mountPath: /data
+      volumes:
+      - name: caddyfile
+        configMap:
+          name: caddy-config
+      - name: broker-ca
+        configMap:
+          name: broker-ca
+          optional: false
+      - name: config
+        emptyDir: {}
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: [ReadWriteOnce]
+      resources:
+        requests:
+          storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: caddy
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: caddy
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  # Publish caddy-0 immediately upon pod start so Let's Encrypt HTTP-01
+  # challenges (initiated milliseconds after listen()) do not hit Connection
+  # refused during readinessProbe initialDelaySeconds on single-replica cold
+  # starts or rollouts.
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: caddy
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+  - name: https
+    port: 443
+    targetPort: https

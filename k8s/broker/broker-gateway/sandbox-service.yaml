@@ -1,0 +1,50 @@
+# Strictly cluster-internal ClusterIP Service exposing broker-gateway's
+# outbound tunnel listeners to broker-local sandboxes, atelet, ate-api-server,
+# taskd, internal-proxy, node-drain-sentinel, and broker otel-collector
+# (never exposed externally). Wire-encrypted by Cilium WireGuard and
+# NetworkPolicy-locked.
+apiVersion: v1
+kind: Service
+metadata:
+  name: broker-gateway-sandbox
+  namespace: broker-gateway
+  labels:
+    app.kubernetes.io/name: broker-gateway
+spec:
+  type: ClusterIP
+  trafficDistribution: PreferSameNode
+  selector:
+    app.kubernetes.io/name: broker-gateway
+  ports:
+  - name: sandbox-portal
+    port: 8088
+    targetPort: sandbox-portal
+    protocol: TCP
+  - name: cp-model
+    port: 8080
+    targetPort: cp-model
+    protocol: TCP
+  - name: cp-git
+    port: 8082
+    targetPort: cp-git
+    protocol: TCP
+  - name: cp-build
+    port: 8083
+    targetPort: cp-build
+    protocol: TCP
+  - name: cp-otel
+    port: 4318
+    targetPort: cp-otel
+    protocol: TCP
+  - name: cp-cred
+    port: 50051
+    targetPort: cp-cred
+    protocol: TCP
+  - name: cp-s3
+    port: 8333
+    targetPort: cp-s3
+    protocol: TCP
+  - name: cp-pg-ate
+    port: 5433
+    targetPort: cp-pg-ate
+    protocol: TCP

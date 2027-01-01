@@ -1,0 +1,112 @@
+# Lightweight cluster adoption agent (ADR-020 section 5, D10 A2/A3).
+# Runs under Pod Security restricted, probes node/API microVM readiness, and
+# reconciles ES256-signed broker install/uninstall specs via --mode=install-job
+# using its own digest-pinned image. Stays strictly out of the runtime data plane.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lots-agent
+  namespace: lots-agent
+  labels:
+    app.kubernetes.io/name: lots-agent
+    app.kubernetes.io/part-of: lots
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: lots-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: lots-agent
+        app.kubernetes.io/part-of: lots
+    spec:
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      serviceAccountName: lots-agent
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: lots-agent
+        image: ${LOTS_AGENT_IMAGE}
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: health
+          containerPort: 8085
+          protocol: TCP
+        env:
+        - name: PORTAL_URL
+          value: https://${PORTAL_DOMAIN}
+        - name: BROKER_URL
+          value: https://${BROKER_DOMAIN}
+        - name: LOTS_AGENT_IMAGE
+          value: ${LOTS_AGENT_IMAGE}
+        - name: AGENT_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: ADOPT_TOKEN_FILE
+          value: /var/run/secrets/lots-agent-bootstrap/adopt-token
+        - name: PORTAL_JWKS_FILE
+          value: /var/run/secrets/lots-agent-bootstrap/portal-jwks.json
+        # BROKER_CA_FILE pins the CP client-cert CA used to verify issued broker
+        # mTLS client certificates (not server TLS). Set optional PORTAL_CA_FILE
+        # only when PORTAL_URL/BROKER_URL use a custom/private server TLS CA.
+        - name: BROKER_CA_FILE
+          value: /var/run/secrets/lots-agent-bootstrap/broker-ca.crt
+        - name: HEALTH_LISTEN_ADDR
+          value: ":8085"
+        # Optional ALLOWED_SYSTEM_NAMESPACES (comma-separated RFC 1123 infra
+        # namespaces, e.g. metallb-system,cert-manager) applies to standing-agent
+        # probing and empty-atespace uninstall protection (keep synced with
+        # install-time allowlists); --mode=install-job ignores env and honors
+        # ONLY the ES256-signed BrokerInstallSpec.allowedSystemNamespaces (ADR-021 § 1).
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: health
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          # 512Mi ceiling absorbs concurrent outbound kube-apiserver tunnel
+          # streams alongside reconciliation (ADR-021 § 3).
+          limits:
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: bootstrap
+          mountPath: /var/run/secrets/lots-agent-bootstrap
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: bootstrap
+        secret:
+          secretName: lots-agent-bootstrap
+          defaultMode: 0440
+          optional: false
+      - name: tmp
+        emptyDir:
+          sizeLimit: 64Mi

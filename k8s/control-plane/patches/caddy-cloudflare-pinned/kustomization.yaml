@@ -1,0 +1,20 @@
+# Atomic overlay applying the Cloudflare DNS ingress overlay with
+# StatefulSet/caddy pinned to lots.dev/ingress=true (matches
+# ../caddy-ingress-node-pin.yaml) so fresh multi-node installs cannot bind
+# WaitForFirstConsumer PVC/data-caddy-0 on an unpinned node (BUG-049).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../caddy-cloudflare
+patches:
+- patch: |-
+    apiVersion: apps/v1
+    kind: StatefulSet
+    metadata:
+      name: caddy
+      namespace: lots
+    spec:
+      template:
+        spec:
+          nodeSelector:
+            lots.dev/ingress: "true"

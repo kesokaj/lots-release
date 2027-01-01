@@ -1,0 +1,15 @@
+# Strategic-merge patch pinning StatefulSet/seaweedfs onto the node labeled
+# lots.dev/ingress=true when --ingress-external-ip is enabled, ensuring
+# Service/seaweedfs-broker-s3 (externalTrafficPolicy: Local) routes port 9443
+# traffic directly to seaweedfs-0 without cross-node drops on multi-node CP
+# clusters.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: seaweedfs
+  namespace: lots
+spec:
+  template:
+    spec:
+      nodeSelector:
+        lots.dev/ingress: "true"

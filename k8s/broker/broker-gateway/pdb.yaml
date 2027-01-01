@@ -1,0 +1,12 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: broker-gateway
+  namespace: broker-gateway
+  labels:
+    app.kubernetes.io/name: broker-gateway
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: broker-gateway

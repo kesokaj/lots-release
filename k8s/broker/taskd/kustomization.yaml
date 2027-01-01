@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../../standalone/taskd
+patches:
+- path: network-policy.yaml
+# Namespace/taskd is owned by k8s/broker/namespace.yaml in the broker
+# overlay (identical labels to k8s/standalone/taskd/namespace.yaml); drop the
+# duplicate here so `kustomize build k8s/broker` succeeds cleanly.
+- patch: |-
+    $patch: delete
+    apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: taskd

@@ -1,0 +1,178 @@
+# Zero-ingress Control Plane auto-updater daemon (ADR-025).
+# Polls Portal /internal/updater/state every 15s and signed GAR release bundles
+# every 5m, enforces the updater-owned ConfigMap/lots-updater-state monotonic
+# seq floor, runs verbatim CronJob/portal-pg-backup clones before schema bumps,
+# and rolls out the 10 allowlisted Control Plane Deployments safely.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lots-updater
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: lots-updater
+    app.kubernetes.io/part-of: lots
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: lots-updater
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: lots-updater
+        app.kubernetes.io/part-of: lots
+    spec:
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      serviceAccountName: lots-updater
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: lots-updater
+        image: ${LOTS_UPDATER_IMAGE}
+        ports:
+        - name: health
+          containerPort: 8085
+          protocol: TCP
+        env:
+        - name: HEALTH_LISTEN_ADDR
+          value: ":8085"
+        - name: PORTAL_URL
+          value: https://portal.lots.svc.cluster.local:8445
+        - name: CP_TLS_BUNDLE_FILE
+          value: /run/lots-cp-tls/credential-bundle.pem
+        - name: CP_TLS_CA_FILE
+          value: /etc/lots-cp-ca/trust-bundle.pem
+        - name: LOTS_UPDATER_TOKEN_FILE
+          value: /var/run/secrets/lots-updater-token/token
+        - name: IMAGE_REGISTRY
+          valueFrom:
+            configMapKeyRef:
+              name: portal-settings
+              key: IMAGE_REGISTRY
+              optional: true
+        - name: SESSION_IMAGE_REGISTRY
+          valueFrom:
+            configMapKeyRef:
+              name: portal-settings
+              key: SESSION_IMAGE_REGISTRY
+              optional: true
+        - name: OCI_ALLOWED_REALM_HOSTS
+          valueFrom:
+            configMapKeyRef:
+              name: portal-settings
+              key: OCI_ALLOWED_REALM_HOSTS
+              optional: true
+        - name: OCI_ALLOWED_BLOB_REDIRECT_HOSTS
+          valueFrom:
+            configMapKeyRef:
+              name: portal-settings
+              key: OCI_ALLOWED_BLOB_REDIRECT_HOSTS
+              optional: true
+        - name: UPDATE_BUNDLE_JWKS_FILE
+          value: /etc/lots-updater/jwks/jwks.json
+        - name: FORBIDDEN_JWKS_FILE
+          value: /etc/lots-updater/forbidden-jwks/jwks.json
+        - name: DOCKER_CONFIG_FILE
+          value: /var/run/secrets/lots-registry-pull/.dockerconfigjson
+        - name: KUBE_NAMESPACE
+          value: lots
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: health
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          periodSeconds: 10
+          failureThreshold: 6
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: lots-registry-pull
+          mountPath: /var/run/secrets/lots-registry-pull
+          readOnly: true
+        - name: lots-updater-token
+          mountPath: /var/run/secrets/lots-updater-token
+          readOnly: true
+        - name: update-bundle-jwks
+          mountPath: /etc/lots-updater/jwks
+          readOnly: true
+        - name: portal-broker-signing-jwks
+          mountPath: /etc/lots-updater/forbidden-jwks
+          readOnly: true
+        - name: cp-tls
+          mountPath: /run/lots-cp-tls
+          readOnly: true
+        - name: cp-pki-ca
+          mountPath: /etc/lots-cp-ca
+          readOnly: true
+      # Keep mounts optional so clean/bootstrap installs (before UPDATE_BUNDLE_JWKS_FILE
+      # or registry pull secrets are provisioned) do not deadlock rollout status (BUG-006).
+      # Portal fails closed (503) when lots-updater-token is absent, and platform.sh warns
+      # when UPDATE_BUNDLE_JWKS_FILE is unset.
+      volumes:
+      - name: lots-registry-pull
+        projected:
+          defaultMode: 0440
+          sources:
+          - secret:
+              name: lots-registry-pull
+              optional: true
+      - name: lots-updater-token
+        projected:
+          defaultMode: 0440
+          sources:
+          - secret:
+              name: lots-updater-token
+              optional: true
+      - name: update-bundle-jwks
+        configMap:
+          name: lots-update-bundle-jwks
+          optional: true
+      - name: portal-broker-signing-jwks
+        configMap:
+          name: lots-portal-broker-signing-jwks
+          optional: true
+      - name: cp-tls
+        projected:
+          defaultMode: 0440
+          sources:
+          - podCertificate:
+              signerName: cp.podcert.lots.dev/identity
+              keyType: ECDSAP256
+              maxExpirationSeconds: 604800
+              credentialBundlePath: credential-bundle.pem
+      - name: cp-pki-ca
+        projected:
+          defaultMode: 0440
+          sources:
+          - clusterTrustBundle:
+              signerName: cp.podcert.lots.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.lots.dev/canarying: live
+              path: trust-bundle.pem
+              optional: false

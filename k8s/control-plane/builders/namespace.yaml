@@ -1,0 +1,17 @@
+# Isolated namespace for per-atespace rootless BuildKit builder pods and
+# cache PVCs. Enforces Pod Security privileged because rootless BuildKit
+# requires seccompProfile: Unconfined and appArmorProfile: Unconfined for
+# unprivileged user namespaces, which Kubernetes baseline PSS forbids at
+# admission. Defense-in-depth is enforced by build-gateway's fixed non-root
+# Pod template (runAsNonRoot: true, UID/GID 1000, automountServiceAccountToken:
+# false, zero host mounts/namespaces), ResourceQuota/LimitRange, strict
+# default-deny NetworkPolicy, and optional Kata RuntimeClass.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lots-builders
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: baseline
+    pod-security.kubernetes.io/audit: baseline
+    lots.dev/role: builders

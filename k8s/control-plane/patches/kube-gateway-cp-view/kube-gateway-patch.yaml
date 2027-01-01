@@ -1,0 +1,17 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kube-gateway
+  namespace: lots
+spec:
+  template:
+    spec:
+      serviceAccountName: kube-gateway
+      automountServiceAccountToken: true
+      containers:
+      - name: kube-gateway
+        env:
+        - name: ENABLE_CONTROL_PLANE_ACCESS
+          value: "true"
+        - name: ENABLE_CONTROL_PLANE_ADMIN_ACCESS
+          value: "false"

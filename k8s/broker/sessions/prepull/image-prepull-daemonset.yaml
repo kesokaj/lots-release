@@ -1,0 +1,67 @@
+# Pre-pulls the configured session image on every eligible microVM node.
+# When addon layers (SESSION_ADDON_CHROME_IMAGE, SESSION_ADDON_AGENTS_IMAGE,
+# SESSION_ADDON_IMAGE_VOLUMES) are configured, scripts/platform.sh
+# (deploy_session_image_prepull) attaches each addon image as a read-only
+# Kubernetes ImageVolume (volumes[].image.reference + volumeMounts on prepull)
+# because addon images are FROM scratch without /bin/true.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: session-image-prepull
+  namespace: agent-sessions
+spec:
+  selector:
+    matchLabels:
+      name: session-image-prepull
+  template:
+    metadata:
+      labels:
+        name: session-image-prepull
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+      - key: lots.dev/sandbox
+        operator: Equal
+        value: microvm
+        effect: NoSchedule
+      - key: ate.dev/sandboxClass
+        operator: Equal
+        value: microvm
+        effect: NoSchedule
+      initContainers:
+      - name: prepull
+        image: ${SESSION_IMAGE}
+        command: ["true"]
+        securityContext:
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: "10m"
+            memory: "16Mi"
+          limits:
+            memory: "64Mi"
+      containers:
+      - name: pause
+        image: registry.k8s.io/pause:3.10.1@sha256:278fb9dbcca9518083ad1e11276933a2e96f23de604a3a08cc3c80002767d24c
+        securityContext:
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: "10m"
+            memory: "10Mi"
+          limits:
+            memory: "32Mi"

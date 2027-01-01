@@ -1,0 +1,965 @@
+# Default-deny + minimal ingress/egress for the Kubernetes-first control plane.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: lots
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# Portal: accepts browser/LB HTTP on 8080 from caddy, ssh-gateway, and JWKS
+# feed clients (model-gateway, git-gateway, build-gateway, seaweedfs), internal SPIFFE
+# mTLS on 8445 strictly from lots-updater and kube-gateway (ADR-028), dedicated
+# broker mTLS hop traffic on 8089 exclusively from caddy (ADR-020), HA peer-mesh
+# traffic on 8090 exclusively from sibling portal replicas (portal-headless:8090),
+# and sandbox Actor JWT calls on 8084 from ate-system/atenet-egress plus internal
+# policy polls from lots/internal-proxy only; calls DNS, in-cluster SeaweedFS S3,
+# in-cluster model-gateway admin (8081), in-cluster git-gateway (8082), optional
+# Loki/Mimir/OTel Collector/Zot, sibling portal replicas (8090), and remote
+# sandbox broker gateways over TLS (443/8443).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: portal-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: portal
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: caddy
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ssh-gateway
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: model-gateway
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: git-gateway
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: build-gateway
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: seaweedfs
+    ports:
+    - protocol: TCP
+      port: 8080
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: lots-updater
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: kube-gateway
+    ports:
+    - protocol: TCP
+      port: 8445
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: caddy
+    ports:
+    - protocol: TCP
+      port: 8089
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    ports:
+    - protocol: TCP
+      port: 8090
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+      podSelector:
+        matchLabels:
+          app: atenet-egress
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: internal-proxy
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: node-drain-sentinel
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: agent-sessions
+      podSelector:
+        matchLabels:
+          lots.dev/sandbox: microvm
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: build-gateway
+    ports:
+    - protocol: TCP
+      port: 8084
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    ports:
+    - protocol: TCP
+      port: 8090
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal-postgres
+    ports:
+    - protocol: TCP
+      port: 5432
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: model-gateway
+    ports:
+    - protocol: TCP
+      port: 8080
+    - protocol: TCP
+      port: 8081
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: git-gateway
+    ports:
+    - protocol: TCP
+      port: 8082
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: build-gateway
+    ports:
+    - protocol: TCP
+      port: 8083
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: cred-provider
+    ports:
+    - protocol: TCP
+      port: 50052
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: seaweedfs
+    ports:
+    - protocol: TCP
+      port: 8333
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: loki
+    ports:
+    - protocol: TCP
+      port: 3100
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: mimir
+    ports:
+    - protocol: TCP
+      port: 9009
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: otel-collector
+    ports:
+    - protocol: TCP
+      port: 4318
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: zot
+    ports:
+    - protocol: TCP
+      port: 5000
+  # Remote sandbox broker gateways (TLS 1.3 via LB 443/8443 or NodePort)
+  # and local Kubernetes API for read-only lots pod listing (443 / 6443).
+  - ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 6443
+    - protocol: TCP
+      port: 8443
+    - protocol: TCP
+      port: 30000
+      endPort: 32767
+---
+# Node drain sentinel DaemonSet: reaches cluster DNS, Portal :8084
+# /internal/workers/drain-node, and GCP instance metadata (169.254.169.254:80)
+# for Spot VM preemption and host-maintenance notices.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: node-drain-sentinel-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: node-drain-sentinel
+  policyTypes: [Ingress, Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    ports:
+    - protocol: TCP
+      port: 8084
+  - to:
+    - ipBlock:
+        cidr: 169.254.169.254/32
+    ports:
+    - protocol: TCP
+      port: 80
+---
+# Portal PostgreSQL 18: accepts TCP 5432 strictly from portal, model-gateway,
+# portal-migrate, portal-import-json, and portal-pg-backup pods in namespace lots.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: portal-postgres-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: portal-postgres
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector:
+        matchExpressions:
+        - key: app.kubernetes.io/name
+          operator: In
+          values: [portal, model-gateway, portal-migrate, portal-import-json, portal-pg-backup]
+    ports:
+    - protocol: TCP
+      port: 5432
+---
+# Portal migrate & JSON import Jobs: reach cluster DNS and portal-postgres:5432 only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: portal-migrate-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchExpressions:
+    - key: app.kubernetes.io/name
+      operator: In
+      values: [portal-migrate, portal-import-json]
+  policyTypes: [Ingress, Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal-postgres
+    ports:
+    - protocol: TCP
+      port: 5432
+---
+# Portal Postgres backup CronJob: reaches DNS, portal-postgres:5432, and SeaweedFS S3:8333 only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: portal-pg-backup-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: portal-pg-backup
+  policyTypes: [Ingress, Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal-postgres
+    ports:
+    - protocol: TCP
+      port: 5432
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: seaweedfs
+    ports:
+    - protocol: TCP
+      port: 8333
+---
+# Model gateway: accepts model calls on 8080 from portal/caddy in namespace lots
+# (all broker traffic tunnels through portal /cp/model-gateway/* per ADR-014)
+# and admin calls from portal only on 8081; reaches DNS, portal (8080 JWKS feed),
+# portal-postgres (5432), metadata/WI, OTLP, and HTTPS model APIs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: model-gateway-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: model-gateway
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: caddy
+    ports:
+    - protocol: TCP
+      port: 8080
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    ports:
+    - protocol: TCP
+      port: 8081
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    ports:
+    - protocol: TCP
+      port: 8080
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal-postgres
+    ports:
+    - protocol: TCP
+      port: 5432
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: otel-collector
+    ports:
+    - protocol: TCP
+      port: 4318
+  - ports:
+    - protocol: TCP
+      port: 443
+  - to:
+    - ipBlock:
+        cidr: 169.254.169.254/32
+    ports:
+    - protocol: TCP
+      port: 80
+    - protocol: TCP
+      port: 8080
+  - to:
+    - ipBlock:
+        cidr: 169.254.169.252/32
+    ports:
+    - protocol: TCP
+      port: 988
+    - protocol: TCP
+      port: 987
+---
+# SeaweedFS: dual-port ingress split — TCP 8333 is strictly CP-only (accepted
+# exclusively from authorized control-plane pods in namespace lots; L18, zero
+# broker or sandbox namespaces), while TCP 9443 intentionally has no podSelector
+# so remote broker clusters can connect directly to the dedicated
+# seaweedfs-broker-s3 sidecar over TLS 1.3 mTLS + OIDC STS (Option C2). Egress
+# is restricted to cluster DNS, internal SeaweedFS peers, and portal:8080 for
+# /internal/seaweedfs/jwks.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: seaweedfs-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: seaweedfs
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: cred-provider
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: git-gateway
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: zot
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: loki
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: mimir
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: tempo
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal-pg-backup
+    ports:
+    - protocol: TCP
+      port: 8333
+  - ports:
+    - protocol: TCP
+      port: 9443
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    ports:
+    - protocol: TCP
+      port: 8080
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: seaweedfs
+    ports:
+    - protocol: TCP
+      port: 8080
+    - protocol: TCP
+      port: 8888
+    - protocol: TCP
+      port: 9333
+    - protocol: TCP
+      port: 18080
+    - protocol: TCP
+      port: 18888
+    - protocol: TCP
+      port: 19333
+---
+# Actor JWT verifiers: allow egress to in-cluster ate-idp-server (port 8443)
+# for OIDC discovery and JWKS fetches.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: actor-jwt-idp-egress
+  namespace: lots
+spec:
+  podSelector:
+    matchExpressions:
+    - key: app.kubernetes.io/name
+      operator: In
+      values: [model-gateway, portal, git-gateway, build-gateway, internal-proxy]
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+      podSelector:
+        matchLabels:
+          app: ate-idp-server
+    ports:
+    - protocol: TCP
+      port: 8443
+---
+# Credential provider: accepts HTTP proxy lookup calls on 50052 strictly from
+# lots/portal (all broker cred-provider traffic tunnels through portal
+# /cp/cred-provider/* per ADR-014); reaches only cluster DNS (53) and SeaweedFS
+# S3 (8333) in namespace lots.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cred-provider-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: cred-provider
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    ports:
+    - protocol: TCP
+      port: 50052
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: seaweedfs
+    ports:
+    - protocol: TCP
+      port: 8333
+---
+# SSH gateway: accepts public-key-only SSH on TCP 2222 from external/ingress
+# (healthz on 8085 stays kubelet-only); reaches only cluster DNS (53) and
+# portal (8080, for auth, revocation SSE, and /internal/ssh-tunnel per
+# ADR-020). Zero direct egress to broker-gateway, atenet-router, 0.0.0.0/0,
+# SeaweedFS, Zot, model-gateway, kube-apiserver (6443), or metadata.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ssh-gateway-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ssh-gateway
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - ports:
+    - protocol: TCP
+      port: 2222
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    ports:
+    - protocol: TCP
+      port: 8080
+---
+# Kube gateway (ADR-021): accepts /k8s/clusters/* HTTP/1.1 + WS/SPDY traffic on
+# TCP 8086 strictly from lots/caddy; reaches ONLY cluster DNS (53) and
+# lots/portal (8445 mTLS, for /internal/kube-auth/* and /internal/kube-tunnel/*).
+# Base install has ZERO egress to portal-postgres (5432), SeaweedFS (8333),
+# Zot (5000), portal:8080, portal:8089, portal:8090, or CP kube-apiserver
+# (443/6443); CP API egress is granted ONLY by the opt-in kube-gateway-cp-view
+# / -admin overlays.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kube-gateway-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kube-gateway
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: caddy
+    ports:
+    - protocol: TCP
+      port: 8086
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    ports:
+    - protocol: TCP
+      port: 8445
+---
+# Git gateway: accepts Smart HTTP and internal repo API calls on TCP 8082 ONLY
+# from lots/portal (all broker git traffic tunnels through portal /cp/git-gateway/*
+# per ADR-014). SSRF-hardened egress permits ONLY cluster DNS (53), lots/portal
+# (8080 JWKS feed), lots/seaweedfs (8333), and public Internet TCP 443 + 22
+# excluding all RFC 1918, CGNAT, loopback, link-local/metadata, multicast,
+# reserved, and IPv6 special ranges.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: git-gateway-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: git-gateway
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    ports:
+    - protocol: TCP
+      port: 8082
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    ports:
+    - protocol: TCP
+      port: 8080
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: seaweedfs
+    ports:
+    - protocol: TCP
+      port: 8333
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 0.0.0.0/8
+        - 10.0.0.0/8
+        - 100.64.0.0/10
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 172.16.0.0/12
+        - 192.0.0.0/24
+        - 192.0.2.0/24
+        - 192.168.0.0/16
+        - 198.18.0.0/15
+        - 198.51.100.0/24
+        - 203.0.113.0/24
+        - 224.0.0.0/4
+        - 240.0.0.0/4
+    - ipBlock:
+        cidr: "::/0"
+        except:
+        - "::/128"
+        - "::1/128"
+        - "100::/64"
+        - "2001:db8::/32"
+        - "fc00::/7"
+        - "fe80::/10"
+        - "ff00::/8"
+    ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 22
+---
+# Build gateway: accepts BuildKit h2c gRPC on TCP 8083 ONLY from lots/portal
+# (all broker build traffic tunnels through portal /cp/build-gateway/* per ADR-014)
+# and tenant-scoped OCI registry proxy traffic on TCP 5001 ONLY from
+# lots-builders/buildkit pods; reaches ONLY cluster DNS (53), lots/portal
+# (8080 JWKS feed & 8084 shared images), lots/zot (5000), per-user BuildKit pods
+# in lots-builders (1234), and local kube-apiserver (443/6443).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: build-gateway-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: build-gateway
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    ports:
+    - protocol: TCP
+      port: 8083
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: lots-builders
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: buildkit
+    ports:
+    - protocol: TCP
+      port: 5001
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    ports:
+    - protocol: TCP
+      port: 8080
+    - protocol: TCP
+      port: 8084
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: zot
+    ports:
+    - protocol: TCP
+      port: 5000
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: lots-builders
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: buildkit
+    ports:
+    - protocol: TCP
+      port: 1234
+  # Local Kubernetes API for lots-builders pod and PVC lifecycle management
+  # (443 on GKE, 6443 post-DNAT on kubeadm).
+  - ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 6443
+---
+# In-cluster Zot OCI registry: accepts registry pushes/pulls on TCP 5000 ONLY
+# from lots/portal and lots/build-gateway (never directly from lots-builders);
+# reaches DNS only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: zot-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: zot
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: build-gateway
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+      podSelector:
+        matchLabels:
+          app: atelet
+    ports:
+    - protocol: TCP
+      port: 5000
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: seaweedfs
+    ports:
+    - protocol: TCP
+      port: 8333
+---
+# Internal proxy: accepts h2c tunnel traffic on TCP 8087 ONLY from
+# ate-system/atenet-egress. At L3/L4, this NetworkPolicy restricts egress to
+# cluster DNS (kube-dns 53), lots/portal sandbox listener (8084; UI/admin 8080
+# blocked), ate-system/ate-idp-server (8443), and RFC 1918 private networks
+# (10.0.0.0/8 minus default kubeadm 10.244.0.0/16 Pod and 10.96.0.0/12 Service
+# CIDRs, 172.16.0.0/12, 192.168.0.0/16) — blocking public internet, cloud
+# metadata (169.254.0.0/16), and loopback at the network layer. Dynamic
+# per-node InternalIP/32 exclusions, custom/non-default cluster Pod and Service
+# CIDRs, hard-denied Kubernetes/CNI control-plane ports (6443, 10250, 10255,
+# 10256, 10257, 10259, 2379, 2380, 4240, 4244), and per-session allowlists are
+# enforced fail-closed at L7 in internal-proxy via Portal /internal/internal-policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: internal-proxy-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: internal-proxy
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+      podSelector:
+        matchLabels:
+          app: atenet-egress
+    ports:
+    - protocol: TCP
+      port: 8087
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    ports:
+    - protocol: TCP
+      port: 8084
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+      podSelector:
+        matchLabels:
+          app: ate-idp-server
+    ports:
+    - protocol: TCP
+      port: 8443
+  - to:
+    - ipBlock:
+        cidr: 10.0.0.0/8
+        except:
+        - 10.244.0.0/16
+        - 10.96.0.0/12
+    - ipBlock:
+        cidr: 172.16.0.0/12
+    - ipBlock:
+        cidr: 192.168.0.0/16
+---
+# Control Plane auto-updater daemon (ADR-025): zero pod ingress (kubelet probes
+# on :8085 bypass pod NetworkPolicy); reaches cluster DNS (53), Portal :8445
+# mTLS (/internal/updater/* and /healthz), and TCP 443/6443 for Kubernetes API
+# and GAR HTTPS. Note: standard networking.k8s.io/v1 lacks FQDN selectors, so
+# the 443/6443 rule omits `to:` (all destinations) to stay K8s-agnostic across
+# K3s/kubeadm/GKE; PostgreSQL (5432), SeaweedFS (8333), Zot (5000), Portal
+# :8080, and HTTP 80 (GCE metadata) are blocked.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: lots-updater-control-plane
+  namespace: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: lots-updater
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: portal
+    ports:
+    - protocol: TCP
+      port: 8445
+  - ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 6443

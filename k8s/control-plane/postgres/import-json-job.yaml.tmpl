@@ -1,0 +1,80 @@
+# One-shot cutover Job importing legacy /var/lib/lots/*.json from portal-data
+# (mounted readOnly) into PostgreSQL inside a single atomic transaction with
+# strict row-count parity verification.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: portal-import-json
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: portal-import-json
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: portal-import-json
+    spec:
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: import-json
+        image: ${PORTAL_IMAGE}
+        args:
+        - -mode=import-json
+        - -data-dir=/var/lib/lots
+        env:
+        - name: DATABASE_URL_FILE
+          value: /var/run/secrets/portal-postgres-app/database_url
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: app-secret
+          mountPath: /var/run/secrets/portal-postgres-app
+          readOnly: true
+        - name: portal-data
+          mountPath: /var/lib/lots
+          readOnly: true
+        - name: cp-pki-ca
+          mountPath: /etc/lots-cp-ca
+          readOnly: true
+      volumes:
+      - name: app-secret
+        secret:
+          secretName: portal-postgres-app
+          defaultMode: 0440
+      - name: portal-data
+        persistentVolumeClaim:
+          claimName: portal-data
+      - name: cp-pki-ca
+        projected:
+          defaultMode: 0440
+          sources:
+          - clusterTrustBundle:
+              signerName: cp.podcert.lots.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.lots.dev/canarying: live
+              path: trust-bundle.pem
+              optional: false

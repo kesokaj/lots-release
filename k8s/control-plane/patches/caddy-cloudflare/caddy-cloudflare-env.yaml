@@ -1,0 +1,19 @@
+# Strategic merge patch injecting Secret/caddy-cloudflare-dns into StatefulSet/caddy
+# atomically during render/apply when CADDY_DNS_PROVIDER=cloudflare (F6.4).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: caddy
+  namespace: lots
+spec:
+  template:
+    spec:
+      containers:
+      - name: caddy
+        env:
+        - name: CLOUDFLARE_API_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: caddy-cloudflare-dns
+              key: api_token
+              optional: false

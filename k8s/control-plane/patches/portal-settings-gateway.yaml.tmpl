@@ -1,0 +1,5 @@
+# Merge patch template updating ConfigMap/portal-settings with the model-gateway
+# URLs. Rendered by scripts/lib/k8s_helpers.py render-template.
+data:
+  MODEL_GATEWAY_URL: "${MODEL_GATEWAY_URL}"
+  SESSION_OTEL_ENDPOINT: "${SESSION_OTEL_ENDPOINT}"

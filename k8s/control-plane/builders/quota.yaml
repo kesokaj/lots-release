@@ -1,0 +1,49 @@
+# Bounded compute and storage envelope for per-atespace rootless BuildKit pods
+# and cache PVCs sized for a single-node n4-standard-16 (16 vCPU, 64 GiB RAM)
+# cluster while leaving headroom for control-plane services and microVM sandboxes.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: builders-quota
+  namespace: lots-builders
+spec:
+  hard:
+    pods: "16"
+    persistentvolumeclaims: "32"
+    requests.storage: "320Gi"
+    requests.cpu: "8"
+    limits.cpu: "12"
+    requests.memory: "8Gi"
+    limits.memory: "24Gi"
+    requests.ephemeral-storage: "16Gi"
+    limits.ephemeral-storage: "48Gi"
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: builders-limits
+  namespace: lots-builders
+spec:
+  limits:
+  - type: Container
+    default:
+      cpu: "2"
+      memory: 4Gi
+      ephemeral-storage: 4Gi
+    defaultRequest:
+      cpu: 500m
+      memory: 512Mi
+      ephemeral-storage: 1Gi
+    max:
+      cpu: "4"
+      memory: 8Gi
+      ephemeral-storage: 16Gi
+    min:
+      cpu: 100m
+      memory: 128Mi
+      ephemeral-storage: 256Mi
+  - type: PersistentVolumeClaim
+    max:
+      storage: 20Gi
+    min:
+      storage: 1Gi

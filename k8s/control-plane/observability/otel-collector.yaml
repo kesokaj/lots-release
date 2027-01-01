@@ -1,0 +1,618 @@
+# In-cluster OpenTelemetry Collector receiving OTLP metrics, logs, and traces,
+# collecting Kubernetes cluster health and events, scraping Prometheus-annotated
+# pods plus node cAdvisor and kubelet volume stats via the Kubernetes API proxy,
+# and exporting to Mimir, Loki, Tempo, and local Prometheus (:8889).
+# Optional additive GCP Cloud Telemetry copy pipelines are loaded from
+# ConfigMap/otel-collector-gcp (/etc/otel/gcp.yaml).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: otel-collector
+  namespace: lots
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: lots-otel-collector-scrape
+rules:
+- apiGroups: [""]
+  resources:
+  - pods
+  - services
+  - endpoints
+  - nodes
+  - nodes/metrics
+  - nodes/proxy
+  - nodes/stats
+  - events
+  - namespaces
+  - replicationcontrollers
+  - resourcequotas
+  verbs: [get, list, watch]
+- apiGroups: ["apps"]
+  resources: [deployments, statefulsets, daemonsets, replicasets]
+  verbs: [get, list, watch]
+- apiGroups: ["batch"]
+  resources: [jobs, cronjobs]
+  verbs: [get, list, watch]
+- apiGroups: ["autoscaling"]
+  resources: [horizontalpodautoscalers]
+  verbs: [get, list, watch]
+- nonResourceURLs: ["/metrics"]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: lots-otel-collector-scrape
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: lots-otel-collector-scrape
+subjects:
+- kind: ServiceAccount
+  name: otel-collector
+  namespace: lots
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector-config
+  namespace: lots
+data:
+  collector.yaml: |
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+      k8s_events:
+        auth_type: serviceAccount
+      k8s_cluster:
+        auth_type: serviceAccount
+        collection_interval: 30s
+        node_conditions_to_report: [Ready, MemoryPressure, DiskPressure, PIDPressure, NetworkUnavailable]
+        allocatable_types_to_report: [cpu, memory]
+      prometheus:
+        config:
+          scrape_configs:
+          - job_name: kubernetes-pods
+            scrape_interval: 30s
+            kubernetes_sd_configs:
+            - role: pod
+              namespaces:
+                names:
+                - lots
+                - ate-system
+                - taskd
+                - broker-gateway
+                - agent-sessions
+                - otel-system
+            relabel_configs:
+            - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+              action: keep
+              regex: "true"
+            - source_labels: [__meta_kubernetes_pod_phase]
+              action: drop
+              regex: Pending|Succeeded|Failed|Unknown
+            - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scheme]
+              action: replace
+              target_label: __scheme__
+              regex: (https?)
+            - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+              action: replace
+              target_label: __metrics_path__
+              regex: (.+)
+            - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+              action: replace
+              regex: '(.+?)(?::\d+)?;(\d+)'
+              replacement: '$1:$2'
+              target_label: __address__
+            - source_labels: [__meta_kubernetes_namespace]
+              action: replace
+              target_label: namespace
+            - source_labels: [__meta_kubernetes_pod_name]
+              action: replace
+              target_label: pod
+            - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+              action: replace
+              target_label: app
+          - job_name: observability-stack
+            scrape_interval: 30s
+            static_configs:
+            - targets:
+              - loki.lots.svc.cluster.local:3100
+              labels:
+                app: loki
+            - targets:
+              - mimir.lots.svc.cluster.local:9009
+              labels:
+                app: mimir
+            - targets:
+              - tempo.lots.svc.cluster.local:3200
+              labels:
+                app: tempo
+          - job_name: kubernetes-cadvisor
+            scrape_interval: 30s
+            scheme: https
+            tls_config:
+              ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+            authorization:
+              type: Bearer
+              credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+            kubernetes_sd_configs:
+            - role: node
+            relabel_configs:
+            - target_label: __address__
+              action: replace
+              replacement: kubernetes.default.svc:443
+            - source_labels: [__meta_kubernetes_node_name]
+              action: replace
+              regex: (.+)
+              target_label: __metrics_path__
+              replacement: '/api/v1/nodes/$1/proxy/metrics/cadvisor'
+            - source_labels: [__meta_kubernetes_node_name]
+              action: replace
+              target_label: node
+            - source_labels: [__meta_kubernetes_node_name]
+              action: replace
+              target_label: instance
+            - target_label: cluster
+              action: replace
+              replacement: control-plane
+            metric_relabel_configs:
+            - source_labels: [__name__]
+              action: keep
+              regex: 'container_cpu_usage_seconds_total|container_memory_working_set_bytes|container_fs_usage_bytes|container_fs_limit_bytes|container_fs_reads_total|container_fs_writes_total|container_fs_io_time_seconds_total|container_network_(receive|transmit)_(bytes|packets_dropped|errors)_total|machine_cpu_cores|machine_memory_bytes'
+            - source_labels: [id, interface]
+              action: drop
+              regex: '/;(veth.*|lxc.*)'
+          - job_name: kubernetes-kubelet-volumes
+            scrape_interval: 30s
+            scheme: https
+            tls_config:
+              ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+            authorization:
+              type: Bearer
+              credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+            kubernetes_sd_configs:
+            - role: node
+            relabel_configs:
+            - target_label: __address__
+              action: replace
+              replacement: kubernetes.default.svc:443
+            - source_labels: [__meta_kubernetes_node_name]
+              action: replace
+              regex: (.+)
+              target_label: __metrics_path__
+              replacement: '/api/v1/nodes/$1/proxy/metrics'
+            - source_labels: [__meta_kubernetes_node_name]
+              action: replace
+              target_label: node
+            - source_labels: [__meta_kubernetes_node_name]
+              action: replace
+              target_label: instance
+            metric_relabel_configs:
+            - source_labels: [__name__]
+              action: keep
+              regex: 'kubelet_volume_stats_.*'
+          - job_name: kube-apiserver
+            scrape_interval: 30s
+            scheme: https
+            metrics_path: /metrics
+            tls_config:
+              ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+            authorization:
+              type: Bearer
+              credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+            static_configs:
+            - targets:
+              - kubernetes.default.svc:443
+              labels:
+                cluster: control-plane
+            metric_relabel_configs:
+            - source_labels: [__name__]
+              action: keep
+              regex: 'apiserver_request_duration_seconds(_bucket|_sum|_count)?|apiserver_request_total|apiserver_current_inflight_requests'
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_mib: 1600
+        spike_limit_mib: 320
+      resource/cp:
+        attributes:
+        - key: collector_source
+          value: control-plane
+          action: insert
+      resource/k8s_events:
+        attributes:
+        - key: service.name
+          value: k8s-events
+          action: insert
+      transform/promote_instance:
+        error_mode: ignore
+        metric_statements:
+        - context: datapoint
+          statements:
+          - 'set(attributes["instance"], resource.attributes["service.instance.id"]) where attributes["instance"] == nil and IsString(resource.attributes["service.instance.id"]) and resource.attributes["service.instance.id"] != ""'
+      transform/redact_pii:
+        error_mode: ignore
+        log_statements:
+        - context: log
+          statements:
+          - 'replace_pattern(body, "-{5}BEG[I]N [A-Z0-9 ]*PRI[V]ATE KEY-{5}[\\s\\S]*", "[REDACTED_PRIVATE_KEY]") where IsString(body)'
+          - 'replace_pattern(body, "(?i)(\"(?:password|passwd|passphrase|secret|client_secret|api_secret|api_key|apikey|access_key|private_key|access_token|refresh_token|id_token|auth_token|authorization|proxy-authorization|cookie|set-cookie|x-api-key)\"\\s*:\\s*)\"(?:[^\"\\\\]|\\\\.)*\"", "$${1}\"[REDACTED]\"") where IsString(body)'
+          - 'replace_pattern(body, "\\blots_tok_[A-Za-z0-9._-]+", "lots_tok_[REDACTED]") where IsString(body)'
+          - 'replace_pattern(body, "\\blots_kc_[A-Za-z0-9._-]+", "lots_kc_[REDACTED]") where IsString(body)'
+          - 'replace_pattern(body, "\\beyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b", "[REDACTED_JWT]") where IsString(body)'
+          - 'replace_pattern(body, "(?i)\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]{6,}", "$${1} [REDACTED]") where IsString(body)'
+          - 'replace_pattern(body, "(?i)\\b(set-cookie|cookie)\\s*[:=]\\s*[^\\r\\n\"};,]+", "$${1}=[REDACTED]") where IsString(body)'
+          - 'replace_pattern(body, "(?i)\\b((?:proxy-)?authorization|x-api-key)\\s*[:=]\\s*[^\\s,;}\"'']+", "$${1}: [REDACTED]") where IsString(body)'
+          - 'replace_pattern(body, "(?i)\\b(password|passwd|passphrase|secret|client_secret|api_secret|api_key|apikey|access_key|private_key|access_token|refresh_token|id_token|auth_token)=([^\\s&;,}\"'']+)", "$${1}=[REDACTED]") where IsString(body)'
+          - 'replace_pattern(body, "(https?://[^/\\s:@]+):([^/\\s@]+)@", "$${1}:[REDACTED]@") where IsString(body)'
+          - 'replace_pattern(body, "(?i)([?&]user)=([^&\\s\"'']+)", "$${1}=[REDACTED]") where IsString(body)'
+          - 'replace_pattern(body, "(?i)\\b[a-z0-9._%+-]+@[a-z0-9-]+(?:\\.[a-z0-9-]+)+\\b", "[REDACTED_EMAIL]") where IsString(body)'
+      filter/drop_noisy_traces:
+        error_mode: ignore
+        traces:
+          span:
+          - '(end_time_unix_nano - start_time_unix_nano) <= 100000000 and status.code != STATUS_CODE_ERROR and (attributes["http.response.status_code"] == nil or attributes["http.response.status_code"] < 400) and (attributes["http.status_code"] == nil or attributes["http.status_code"] < 400) and (attributes["rpc.grpc.status_code"] == nil or attributes["rpc.grpc.status_code"] == 0) and ((IsString(attributes["rpc.method"]) and IsMatch(attributes["rpc.method"], "^(.*/)?(ListActors|ListWorkers|ListActorTemplates|ListAtespaces)$")) or IsMatch(name, "(^|[/ .])(ListActors|ListWorkers|ListActorTemplates|ListAtespaces)$") or (IsString(attributes["url.path"]) and IsMatch(attributes["url.path"], "^/[A-Za-z0-9_.]+/(ListActors|ListWorkers|ListActorTemplates|ListAtespaces)$")))'
+          - '(end_time_unix_nano - start_time_unix_nano) <= 100000000 and status.code != STATUS_CODE_ERROR and (attributes["http.response.status_code"] == nil or attributes["http.response.status_code"] < 400) and (attributes["http.status_code"] == nil or attributes["http.status_code"] < 400) and (attributes["rpc.grpc.status_code"] == nil or attributes["rpc.grpc.status_code"] == 0) and ((attributes["http.request.method"] == "GET" or attributes["http.request.method"] == "HEAD") or (attributes["http.request.method"] == nil and (attributes["http.method"] == "GET" or attributes["http.method"] == "HEAD"))) and ((IsString(attributes["url.path"]) and IsMatch(attributes["url.path"], "^(/broker/v1/ping|/readyz|/healthz|/metrics)$")) or (IsString(attributes["http.route"]) and IsMatch(attributes["http.route"], "^((GET|HEAD) )?(/broker/v1/ping|/readyz|/healthz|/metrics)$")) or (IsString(attributes["http.target"]) and IsMatch(attributes["http.target"], "^(/broker/v1/ping|/readyz|/healthz|/metrics)(\\?.*)?$")))'
+      batch:
+        timeout: 5s
+        send_batch_size: 512
+    exporters:
+      prometheus:
+        endpoint: 0.0.0.0:8889
+      prometheusremotewrite/mimir:
+        endpoint: http://mimir.lots.svc.cluster.local:9009/api/v1/push
+        resource_to_telemetry_conversion:
+          enabled: true
+        target_info:
+          enabled: true
+      otlp_http/loki:
+        endpoint: http://loki.lots.svc.cluster.local:3100/otlp
+      otlp_http/tempo:
+        endpoint: http://tempo.lots.svc.cluster.local:4318
+    service:
+      extensions: [health_check]
+      pipelines:
+        metrics:
+          receivers: [otlp, prometheus, k8s_cluster]
+          processors: [memory_limiter, resource/cp, transform/promote_instance, batch]
+          exporters: [prometheusremotewrite/mimir, prometheus]
+        logs:
+          receivers: [otlp, k8s_events]
+          processors: [memory_limiter, resource/k8s_events, transform/redact_pii, batch]
+          exporters: [otlp_http/loki]
+        traces:
+          receivers: [otlp]
+          processors: [memory_limiter, filter/drop_noisy_traces, batch]
+          exporters: [otlp_http/tempo]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector-gcp
+  namespace: lots
+data:
+  gcp.yaml: |
+    {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: otel-collector
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: otel-collector
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: otel-collector
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: otel-collector
+    spec:
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            preference:
+              matchExpressions:
+              - key: lots.dev/cp-role
+                operator: In
+                values: ["observability"]
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      serviceAccountName: otel-collector
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: otel-collector
+        image: ${OTEL_COLLECTOR_IMAGE}
+        args:
+        - --config=/etc/otel/collector.yaml
+        - --config=/etc/otel/gcp.yaml
+        ports:
+        - name: otlp-grpc
+          containerPort: 4317
+        - name: otlp-http
+          containerPort: 4318
+        - name: prometheus
+          containerPort: 8889
+        - name: health
+          containerPort: 13133
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 13133
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 13133
+          initialDelaySeconds: 10
+          periodSeconds: 15
+          timeoutSeconds: 3
+          failureThreshold: 3
+        resources:
+          requests:
+            cpu: 150m
+            memory: 256Mi
+          limits:
+            memory: 2Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: config
+          mountPath: /etc/otel
+          readOnly: true
+      volumes:
+      - name: config
+        projected:
+          sources:
+          - configMap:
+              name: otel-collector-config
+              items:
+              - key: collector.yaml
+                path: collector.yaml
+          - configMap:
+              name: otel-collector-gcp
+              items:
+              - key: gcp.yaml
+                path: gcp.yaml
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-collector
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: otel-collector
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: otel-collector
+  ports:
+  - name: otlp-grpc
+    port: 4317
+    targetPort: otlp-grpc
+  - name: otlp-http
+    port: 4318
+    targetPort: otlp-http
+  - name: prometheus
+    port: 8889
+    targetPort: prometheus
+---
+# Dedicated isolated namespace for the node-local filelog DaemonSet that ships
+# stdout/stderr container logs for all Lots control-plane services (and
+# co-located broker services) to otel-collector:4318 -> Loki. Isolating the
+# read-only /var/log/pods hostPath mount here keeps namespace lots strictly at
+# Pod Security restricted.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lots-logs
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: otel-collector-logs
+  namespace: lots-logs
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector-logs-config
+  namespace: lots-logs
+data:
+  collector.yaml: |
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+    receivers:
+      filelog:
+        include:
+        - /var/log/pods/lots_*_*/model-gateway/*.log
+        - /var/log/pods/lots_*_*/ssh-gateway/*.log
+        - /var/log/pods/lots_*_*/git-gateway/*.log
+        - /var/log/pods/lots_*_*/build-gateway/*.log
+        - /var/log/pods/lots_*_*/cred-provider/*.log
+        - /var/log/pods/lots_*_*/internal-proxy/*.log
+        - /var/log/pods/lots_*_*/zot/*.log
+        - /var/log/pods/lots_*_*/caddy/*.log
+        - /var/log/pods/lots_*_*/oauth2-proxy/*.log
+        - /var/log/pods/lots_*_*/seaweedfs/*.log
+        - /var/log/pods/lots_portal-postgres-*_*/postgres/*.log
+        # Co-located single-cluster broker services (no-op on control-plane-only nodes).
+        - /var/log/pods/taskd_*_*/taskd/*.log
+        - /var/log/pods/broker-gateway_*_*/broker-gateway/*.log
+        - /var/log/pods/broker-gateway_*_*/internal-proxy/*.log
+        - /var/log/pods/broker-gateway_node-drain-sentinel-*_*/drain-sentinel/*.log
+        exclude:
+        # portal ships redacted app logs natively over OTLP /v1/logs (avoid double-ingest).
+        - /var/log/pods/lots_portal-*_*/portal/*.log
+        # Exclude observability collectors and Loki to prevent log feedback loops.
+        - /var/log/pods/lots_otel-collector-*_*/otel-collector/*.log
+        - /var/log/pods/lots_loki-*_*/loki/*.log
+        - /var/log/pods/lots-logs_*/*/*.log
+        - /var/log/pods/otel-system_*/*/*.log
+        - /var/log/pods/otel-logs_*/*/*.log
+        start_at: end
+        include_file_path: true
+        include_file_name: false
+        operators:
+        - type: container
+          id: container-parser
+          add_metadata_from_filepath: true
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_mib: 192
+        spike_limit_mib: 48
+      transform/service_name:
+        error_mode: ignore
+        log_statements:
+        - context: resource
+          statements:
+          - 'set(attributes["service.name"], attributes["k8s.container.name"]) where attributes["k8s.container.name"] != nil'
+          - 'set(attributes["service.name"], "portal-postgres") where attributes["k8s.namespace.name"] == "lots" and attributes["k8s.container.name"] == "postgres"'
+          - 'set(attributes["service.name"], "node-drain-sentinel") where attributes["k8s.namespace.name"] == "broker-gateway" and attributes["k8s.container.name"] == "drain-sentinel"'
+      transform/redact_pii:
+        error_mode: ignore
+        log_statements:
+        - context: log
+          statements:
+          - 'replace_pattern(body, "-{5}BEG[I]N [A-Z0-9 ]*PRI[V]ATE KEY-{5}[\\s\\S]*", "[REDACTED_PRIVATE_KEY]") where IsString(body)'
+          - 'replace_pattern(body, "(?i)(\"(?:password|passwd|passphrase|secret|client_secret|api_secret|api_key|apikey|access_key|private_key|access_token|refresh_token|id_token|auth_token|authorization|proxy-authorization|cookie|set-cookie|x-api-key)\"\\s*:\\s*)\"(?:[^\"\\\\]|\\\\.)*\"", "$${1}\"[REDACTED]\"") where IsString(body)'
+          - 'replace_pattern(body, "\\blots_tok_[A-Za-z0-9._-]+", "lots_tok_[REDACTED]") where IsString(body)'
+          - 'replace_pattern(body, "\\blots_kc_[A-Za-z0-9._-]+", "lots_kc_[REDACTED]") where IsString(body)'
+          - 'replace_pattern(body, "\\beyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b", "[REDACTED_JWT]") where IsString(body)'
+          - 'replace_pattern(body, "(?i)\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]{6,}", "$${1} [REDACTED]") where IsString(body)'
+          - 'replace_pattern(body, "(?i)\\b(set-cookie|cookie)\\s*[:=]\\s*[^\\r\\n\"};,]+", "$${1}=[REDACTED]") where IsString(body)'
+          - 'replace_pattern(body, "(?i)\\b((?:proxy-)?authorization|x-api-key)\\s*[:=]\\s*[^\\s,;}\"'']+", "$${1}: [REDACTED]") where IsString(body)'
+          - 'replace_pattern(body, "(?i)\\b(password|passwd|passphrase|secret|client_secret|api_secret|api_key|apikey|access_key|private_key|access_token|refresh_token|id_token|auth_token)=([^\\s&;,}\"'']+)", "$${1}=[REDACTED]") where IsString(body)'
+          - 'replace_pattern(body, "(https?://[^/\\s:@]+):([^/\\s@]+)@", "$${1}:[REDACTED]@") where IsString(body)'
+          - 'replace_pattern(body, "(?i)([?&]user)=([^&\\s\"'']+)", "$${1}=[REDACTED]") where IsString(body)'
+          - 'replace_pattern(body, "(?i)\\b[a-z0-9._%+-]+@[a-z0-9-]+(?:\\.[a-z0-9-]+)+\\b", "[REDACTED_EMAIL]") where IsString(body)'
+      batch:
+        timeout: 5s
+        send_batch_size: 256
+    exporters:
+      otlp_http/collector:
+        endpoint: http://otel-collector.lots.svc.cluster.local:4318
+    service:
+      extensions: [health_check]
+      pipelines:
+        logs:
+          receivers: [filelog]
+          processors: [memory_limiter, transform/service_name, transform/redact_pii, batch]
+          exporters: [otlp_http/collector]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: otel-collector-logs
+  namespace: lots-logs
+  labels:
+    app.kubernetes.io/name: otel-collector-logs
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: otel-collector-logs
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: otel-collector-logs
+    spec:
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      serviceAccountName: otel-collector-logs
+      automountServiceAccountToken: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: otel-collector-logs
+        image: ${OTEL_COLLECTOR_IMAGE}
+        args:
+        - --config=/etc/otel/collector.yaml
+        ports:
+        - name: health
+          containerPort: 13133
+          protocol: TCP
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 13133
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 13133
+          initialDelaySeconds: 10
+          periodSeconds: 15
+          timeoutSeconds: 3
+          failureThreshold: 3
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: config
+          mountPath: /etc/otel
+          readOnly: true
+        - name: varlogpods
+          mountPath: /var/log/pods
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: otel-collector-logs-config
+      - name: varlogpods
+        hostPath:
+          path: /var/log/pods
+          type: Directory

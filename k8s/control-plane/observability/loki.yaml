@@ -1,0 +1,192 @@
+# S3-backed single-binary Loki in the control-plane cluster for session event
+# timelines and OTLP logs, persisted to SeaweedFS bucket obs-loki.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loki-config
+  namespace: lots
+data:
+  loki.yaml: |
+    auth_enabled: false
+    server:
+      http_listen_port: 3100
+    common:
+      path_prefix: /loki/s3
+      replication_factor: 1
+      ring:
+        instance_addr: 127.0.0.1
+        kvstore:
+          store: inmemory
+      storage:
+        s3:
+          endpoint: https://seaweedfs-s3.lots.svc.cluster.local:8333
+          region: us-east-1
+          bucketnames: obs-loki
+          # Lowercase braced names avoid deploy-time uppercase render() matching
+          # while satisfying Loki/Tempo/Mimir -config.expand-env=true.
+          access_key_id: "${s3_access_key}"
+          secret_access_key: "${s3_secret_key}"
+          s3forcepathstyle: true
+          insecure: false
+          http_config:
+            ca_file: /etc/lots-cp-ca/trust-bundle.pem
+    ingester:
+      chunk_idle_period: 30m
+      max_chunk_age: 2h
+      wal:
+        enabled: true
+        dir: /loki/s3/wal
+    schema_config:
+      configs:
+      - from: "2026-01-01"
+        store: tsdb
+        object_store: s3
+        schema: v13
+        index:
+          prefix: index_
+          period: 24h
+    compactor:
+      working_directory: /loki/s3/compactor
+      compaction_interval: 10m
+      retention_enabled: true
+      retention_delete_delay: 2h
+      delete_request_store: s3
+    limits_config:
+      retention_period: ${OBS_RETENTION}
+      allow_structured_metadata: true
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: loki
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: loki
+spec:
+  serviceName: loki
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loki
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: loki
+    spec:
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            preference:
+              matchExpressions:
+              - key: lots.dev/cp-role
+                operator: In
+                values: ["observability"]
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: loki
+        image: ${LOKI_IMAGE}
+        args:
+        - -config.file=/etc/loki/loki.yaml
+        - -config.expand-env=true
+        env:
+        - name: s3_access_key
+          valueFrom:
+            secretKeyRef:
+              name: seaweedfs-obs-loki
+              key: access_key
+        - name: s3_secret_key
+          valueFrom:
+            secretKeyRef:
+              name: seaweedfs-obs-loki
+              key: secret_key
+        ports:
+        - name: http
+          containerPort: 3100
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /ready
+            port: http
+          initialDelaySeconds: 30
+          periodSeconds: 15
+          failureThreshold: 6
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            memory: 2Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: config
+          mountPath: /etc/loki
+          readOnly: true
+        - name: data
+          mountPath: /loki
+        - name: tmp
+          mountPath: /tmp
+        - name: cp-pki-ca
+          mountPath: /etc/lots-cp-ca
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: loki-config
+      - name: tmp
+        emptyDir: {}
+      - name: cp-pki-ca
+        projected:
+          defaultMode: 0440
+          sources:
+          - clusterTrustBundle:
+              signerName: cp.podcert.lots.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.lots.dev/canarying: live
+              path: trust-bundle.pem
+              optional: false
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: [ReadWriteOnce]
+      resources:
+        requests:
+          storage: 5Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: loki
+  namespace: lots
+  labels:
+    app.kubernetes.io/name: loki
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: loki
+  ports:
+  - name: http
+    port: 3100
+    targetPort: http

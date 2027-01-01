@@ -1,0 +1,477 @@
+# Single outbound-only TLS 1.3 mTLS + ES256 choke point for a sandbox broker cluster (ADR-020).
+# Stateless, HPA-ready (2..10 replicas): accepts Portal/ssh-gateway ES256 JWT
+# calls over the outbound /cp/tunnel (AX gRPC, Substrate gRPC, /lots/*, /broker/v1/*)
+# and tunnels broker-local sandbox/atelet/collector traffic to Portal over TLS 1.3 mTLS :443.
+# ServiceAccount and Lease RBAC are defined in lease-rbac.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: broker-gateway-cluster-reader
+rules:
+- apiGroups: [""]
+  resources: [nodes]
+  verbs: [get, list]
+- apiGroups: [""]
+  resources: [pods]
+  verbs: [list]
+- apiGroups: [ate.dev]
+  resources: [sandboxconfigs]
+  verbs: [get, list]
+- apiGroups: [metrics.k8s.io]
+  resources: [nodes, pods]
+  verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: broker-gateway-cluster-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: broker-gateway-cluster-reader
+subjects:
+- kind: ServiceAccount
+  name: broker-gateway
+  namespace: broker-gateway
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: broker-gateway-pod-reader
+  namespace: agent-sessions
+rules:
+- apiGroups: [""]
+  resources: [pods]
+  verbs: [get, list, delete]
+- apiGroups: [""]
+  resources: [pods/status]
+  verbs: [get, patch]
+- apiGroups: [""]
+  resources: [events]
+  verbs: [get, list]
+- apiGroups: [ate.dev]
+  resources: [workerpools]
+  verbs: [get, list, create, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: broker-gateway-pod-reader
+  namespace: agent-sessions
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: broker-gateway-pod-reader
+subjects:
+- kind: ServiceAccount
+  name: broker-gateway
+  namespace: broker-gateway
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: broker-gateway-pod-reader
+  namespace: ate-system
+rules:
+- apiGroups: [""]
+  resources: [pods, events]
+  verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: broker-gateway-pod-reader
+  namespace: ate-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: broker-gateway-pod-reader
+subjects:
+- kind: ServiceAccount
+  name: broker-gateway
+  namespace: broker-gateway
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: broker-gateway-pod-reader
+  namespace: taskd
+rules:
+- apiGroups: [""]
+  resources: [pods, events]
+  verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: broker-gateway-pod-reader
+  namespace: taskd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: broker-gateway-pod-reader
+subjects:
+- kind: ServiceAccount
+  name: broker-gateway
+  namespace: broker-gateway
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: broker-gateway-pod-reader
+  namespace: broker-gateway
+rules:
+- apiGroups: [""]
+  resources: [pods, events]
+  verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: broker-gateway-pod-reader
+  namespace: broker-gateway
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: broker-gateway-pod-reader
+subjects:
+- kind: ServiceAccount
+  name: broker-gateway
+  namespace: broker-gateway
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: broker-gateway
+  namespace: broker-gateway
+  labels:
+    app.kubernetes.io/name: broker-gateway
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: broker-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: broker-gateway
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app.kubernetes.io/name
+                  operator: In
+                  values:
+                  - broker-gateway
+              topologyKey: kubernetes.io/hostname
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      serviceAccountName: broker-gateway
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: broker-gateway
+        image: ${BROKER_GATEWAY_IMAGE}
+        ports:
+        - name: health
+          containerPort: 8085
+          protocol: TCP
+        - name: sandbox-portal
+          containerPort: 8088
+          protocol: TCP
+        - name: cp-model
+          containerPort: 8080
+          protocol: TCP
+        - name: cp-git
+          containerPort: 8082
+          protocol: TCP
+        - name: cp-build
+          containerPort: 8083
+          protocol: TCP
+        - name: cp-otel
+          containerPort: 4318
+          protocol: TCP
+        - name: cp-cred
+          containerPort: 50051
+          protocol: TCP
+        - name: cp-s3
+          containerPort: 8333
+          protocol: TCP
+        - name: cp-pg-ate
+          containerPort: 5433
+          protocol: TCP
+        - name: webhook
+          containerPort: 9443
+          protocol: TCP
+        env:
+        - name: BROKER_ID
+          value: ${BROKER_ID}
+        - name: HEALTH_LISTEN_ADDR
+          value: ":8085"
+        - name: BROKER_SIGNING_KEY_FILE
+          value: /etc/broker-gateway/signing/signing.key
+        - name: PORTAL_UPSTREAM_URL
+          valueFrom:
+            configMapKeyRef:
+              name: broker-gateway-config
+              key: PORTAL_UPSTREAM_URL
+              optional: true
+        # optional: true lets public-CA remote brokers omit PORTAL_CA_FILE and use
+        # system roots; applying this manifest directly without install-broker-gateway
+        # therefore falls back to system roots (failing closed on self-signed
+        # ${BROKER_DOMAIN}).
+        - name: PORTAL_CA_FILE
+          valueFrom:
+            configMapKeyRef:
+              name: broker-gateway-config
+              key: PORTAL_CA_FILE
+              optional: true
+        - name: PORTAL_CLIENT_CERT_FILE
+          valueFrom:
+            configMapKeyRef:
+              name: broker-gateway-config
+              key: PORTAL_CLIENT_CERT_FILE
+              optional: true
+        - name: PORTAL_CLIENT_KEY_FILE
+          valueFrom:
+            configMapKeyRef:
+              name: broker-gateway-config
+              key: PORTAL_CLIENT_KEY_FILE
+              optional: true
+        # Option C2 direct SeaweedFS mTLS endpoint (:9443) and pinned broker CA.
+        # Optional: when unset, broker-gateway falls back cleanly to Portal /cp/s3/*.
+        - name: DIRECT_S3_URL
+          valueFrom:
+            configMapKeyRef:
+              name: broker-gateway-config
+              key: DIRECT_S3_URL
+              optional: true
+        - name: DIRECT_S3_CA_FILE
+          valueFrom:
+            configMapKeyRef:
+              name: broker-gateway-config
+              key: DIRECT_S3_CA_FILE
+              optional: true
+        - name: BROKER_ENDPOINT_URL
+          valueFrom:
+            configMapKeyRef:
+              name: broker-gateway-config
+              key: BROKER_ENDPOINT_URL
+              optional: true
+        - name: CLUSTER_POD_CIDRS
+          valueFrom:
+            configMapKeyRef:
+              name: broker-gateway-config
+              key: CLUSTER_POD_CIDRS
+              optional: true
+        - name: CLUSTER_SERVICE_CIDRS
+          valueFrom:
+            configMapKeyRef:
+              name: broker-gateway-config
+              key: CLUSTER_SERVICE_CIDRS
+              optional: true
+        - name: CLUSTER_DOMAIN
+          value: cluster.local
+        - name: LEASE_NAME
+          value: broker-gateway-heartbeat
+        - name: LEASE_NAMESPACE
+          value: broker-gateway
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: DRAIN_DELAY
+          value: 5s
+        - name: TASKD_ADDR
+          value: taskd.taskd.svc.cluster.local:8080
+        - name: SUBSTRATE_ADDR
+          value: api.ate-system.svc.cluster.local:443
+        - name: SUBSTRATE_AUTHORITY
+          value: api.ate-system.svc
+        - name: SUBSTRATE_TOKEN_FILE
+          value: /var/run/secrets/ateapi/token
+        - name: SUBSTRATE_CA_FILE
+          value: /run/servicedns-ca/trust-bundle.pem
+        - name: IDP_JWKS_URL
+          value: https://idp.ate-system.svc/openid/v1/jwks
+        - name: ROUTER_ADDR
+          value: https://atenet-router.ate-system.svc.cluster.local:443
+        - name: ROUTER_SERVER_NAME
+          value: atenet-router.ate-system.svc
+        - name: ROUTER_CA_FILE
+          value: /run/servicedns-ca/trust-bundle.pem
+        - name: ROUTER_CLIENT_CERT_FILE
+          value: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+        - name: ROUTER_STATUS_ADDR
+          value: atenet-router.ate-system.svc.cluster.local:4040
+        - name: CRED_PROXY_SERVER_BUNDLE
+          value: /run/servicedns.podcert.ate.dev/credential-bundle.pem
+        - name: CRED_PROXY_CLIENT_CA_FILE
+          value: /run/podidentity-ca/trust-bundle.pem
+        - name: CRED_PROXY_ALLOWED_SPIFFE_ID
+          value: spiffe://cluster.local/ns/ate-system/sa/atenet-egress
+        - name: WORKER_NAMESPACE
+          value: agent-sessions
+        - name: ALLOWED_ATESPACES
+          value: global,scenario,lab,demo1,demo2,burst
+        - name: ALLOWED_ATESPACE_PREFIXES
+          value: "u-"
+        - name: SUBSTRATE_VERSION
+          value: v1.1.0
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: "http://otel-collector.otel-system.svc.cluster.local:4318"
+        - name: CP_PG_ATE_LISTEN_ADDR
+          valueFrom:
+            configMapKeyRef:
+              name: broker-gateway-config
+              key: CP_PG_ATE_LISTEN_ADDR
+              optional: true
+        - name: WORKER_WEBHOOK_LISTEN_ADDR
+          valueFrom:
+            configMapKeyRef:
+              name: broker-gateway-config
+              key: WORKER_WEBHOOK_LISTEN_ADDR
+              optional: true
+        - name: WORKER_WEBHOOK_TLS_BUNDLE_FILE
+          valueFrom:
+            configMapKeyRef:
+              name: broker-gateway-config
+              key: WORKER_WEBHOOK_TLS_BUNDLE_FILE
+              optional: true
+        # PreStop drain-sentinel sidecar image for microVM worker pods
+        # (uses LOTS_AGENT_IMAGE — never CP-only PORTAL_IMAGE, ADR-025).
+        - name: WORKER_PRESTOP_SIDECAR_IMAGE
+          valueFrom:
+            configMapKeyRef:
+              name: broker-gateway-config
+              key: WORKER_PRESTOP_SIDECAR_IMAGE
+              optional: true
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: health
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: signing-key
+          mountPath: /etc/broker-gateway/signing
+          readOnly: true
+        - name: portal-ca
+          mountPath: /etc/broker-gateway/portal-ca
+          readOnly: true
+        - name: direct-s3-ca
+          mountPath: /etc/broker-gateway/direct-s3-ca
+          readOnly: true
+        - name: ate-token
+          mountPath: /var/run/secrets/ateapi
+          readOnly: true
+        - name: servicedns-ca
+          mountPath: /run/servicedns-ca
+          readOnly: true
+        - name: servicedns-server
+          mountPath: /run/servicedns.podcert.ate.dev
+          readOnly: true
+        - name: podidentity
+          mountPath: /run/podidentity.podcert.ate.dev
+          readOnly: true
+        - name: podidentity-ca
+          mountPath: /run/podidentity-ca
+          readOnly: true
+        - name: client-tls
+          mountPath: /etc/broker-gateway/client-tls
+          readOnly: true
+      volumes:
+      - name: signing-key
+        projected:
+          defaultMode: 0440
+          sources:
+          - secret:
+              name: broker-gateway-signing-key
+      - name: portal-ca
+        configMap:
+          name: portal-ca
+          optional: true
+      - name: direct-s3-ca
+        configMap:
+          name: direct-s3-ca
+          optional: true
+      - name: ate-token
+        projected:
+          sources:
+          - serviceAccountToken:
+              audience: api.ate-system.svc
+              expirationSeconds: 7200
+              path: token
+      - name: servicedns-ca
+        projected:
+          sources:
+          - clusterTrustBundle:
+              signerName: servicedns.podcert.ate.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.ate.dev/canarying: live
+              path: trust-bundle.pem
+      - name: servicedns-server
+        projected:
+          sources:
+          - podCertificate:
+              signerName: servicedns.podcert.ate.dev/identity
+              keyType: ECDSAP256
+              credentialBundlePath: credential-bundle.pem
+      - name: podidentity
+        projected:
+          sources:
+          - podCertificate:
+              credentialBundlePath: credential-bundle.pem
+              keyType: ECDSAP256
+              signerName: podidentity.podcert.ate.dev/identity
+      - name: podidentity-ca
+        projected:
+          sources:
+          - clusterTrustBundle:
+              signerName: podidentity.podcert.ate.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.ate.dev/canarying: live
+              path: trust-bundle.pem
+              optional: true
+      - name: client-tls
+        projected:
+          defaultMode: 0440
+          sources:
+          - secret:
+              name: broker-gateway-client-tls
+              optional: true

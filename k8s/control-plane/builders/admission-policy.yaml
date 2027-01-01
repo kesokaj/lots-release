@@ -1,0 +1,47 @@
+# Compensating Kubernetes native admission guardrails for namespace lots-builders.
+# Because rootless BuildKit requires seccompProfile/appArmorProfile: Unconfined
+# (forbidden by baseline PSS), lots-builders uses enforce: privileged while this
+# ValidatingAdmissionPolicy enforces baseline+ host/privilege/root boundaries.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: lots-builders-pod-hardening
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["pods"]
+  validations:
+  - expression: "!has(object.spec.hostNetwork) || !object.spec.hostNetwork"
+    message: "lots-builders pods must not use hostNetwork"
+  - expression: "!has(object.spec.hostPID) || !object.spec.hostPID"
+    message: "lots-builders pods must not use hostPID"
+  - expression: "!has(object.spec.hostIPC) || !object.spec.hostIPC"
+    message: "lots-builders pods must not use hostIPC"
+  - expression: "has(object.spec.automountServiceAccountToken) && object.spec.automountServiceAccountToken == false"
+    message: "lots-builders pods must set automountServiceAccountToken: false"
+  - expression: "!has(object.spec.volumes) || object.spec.volumes.all(v, !has(v.hostPath))"
+    message: "lots-builders pods must not mount hostPath volumes"
+  - expression: "has(object.spec.securityContext) && has(object.spec.securityContext.runAsNonRoot) && object.spec.securityContext.runAsNonRoot == true && (!has(object.spec.securityContext.runAsUser) || object.spec.securityContext.runAsUser != 0)"
+    message: "lots-builders pods must run as non-root (runAsNonRoot: true, runAsUser != 0)"
+  - expression: "object.spec.containers.all(c, (!has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) && (!has(c.securityContext) || !has(c.securityContext.runAsNonRoot) || c.securityContext.runAsNonRoot == true) && (!has(c.securityContext) || !has(c.securityContext.runAsUser) || c.securityContext.runAsUser != 0) && (!has(c.securityContext) || !has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0) && (!has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0)))"
+    message: "lots-builders containers must not run privileged, as root UID 0, override runAsNonRoot, add Linux capabilities, or bind hostPort"
+  - expression: "!has(object.spec.initContainers) || object.spec.initContainers.all(c, (!has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) && (!has(c.securityContext) || !has(c.securityContext.runAsNonRoot) || c.securityContext.runAsNonRoot == true) && (!has(c.securityContext) || !has(c.securityContext.runAsUser) || c.securityContext.runAsUser != 0) && (!has(c.securityContext) || !has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0) && (!has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0)))"
+    message: "lots-builders initContainers must not run privileged, as root UID 0, override runAsNonRoot, add Linux capabilities, or bind hostPort"
+  - expression: "!has(object.spec.ephemeralContainers) || object.spec.ephemeralContainers.all(c, (!has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) && (!has(c.securityContext) || !has(c.securityContext.runAsNonRoot) || c.securityContext.runAsNonRoot == true) && (!has(c.securityContext) || !has(c.securityContext.runAsUser) || c.securityContext.runAsUser != 0) && (!has(c.securityContext) || !has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0))"
+    message: "lots-builders ephemeralContainers must not run privileged, as root UID 0, override runAsNonRoot, or add Linux capabilities"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: lots-builders-pod-hardening-binding
+spec:
+  policyName: lots-builders-pod-hardening
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        lots.dev/role: builders

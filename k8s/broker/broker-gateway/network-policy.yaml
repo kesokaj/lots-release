@@ -1,0 +1,198 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: broker-gateway
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: broker-gateway
+  namespace: broker-gateway
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: broker-gateway
+  policyTypes: [Ingress, Egress]
+  ingress:
+  # Kubernetes control-plane API server MutatingWebhook ingress on :9443
+  # (unrestricted from: because kube-apiserver originates from control-plane
+  # host/API endpoints rather than an in-cluster pod selector).
+  - ports:
+    - protocol: TCP
+      port: 9443
+  # Cluster-internal sandbox tunnel traffic from ate-system/atenet-egress.
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+      podSelector:
+        matchLabels:
+          app: atenet-egress
+    ports:
+    - protocol: TCP
+      port: 8088
+    - protocol: TCP
+      port: 8080
+    - protocol: TCP
+      port: 8082
+    - protocol: TCP
+      port: 8083
+    - protocol: TCP
+      port: 4318
+    - protocol: TCP
+      port: 50051
+  # Cluster-internal S3 snapshot & WAL traffic from Substrate control plane, atelet & local broker-postgres.
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+      podSelector:
+        matchExpressions:
+        - key: app
+          operator: In
+          values: [ate-api-server, atelet, broker-postgres]
+    ports:
+    - protocol: TCP
+      port: 8333
+  # Cluster-internal OTLP HTTP export from stateless broker otel-collector.
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: otel-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: otel-collector
+    ports:
+    - protocol: TCP
+      port: 4318
+  # Cluster-internal policy poll from internal-proxy and drain calls from node-drain-sentinel.
+  - from:
+    - podSelector:
+        matchExpressions:
+        - key: app.kubernetes.io/name
+          operator: In
+          values: [internal-proxy, node-drain-sentinel]
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: agent-sessions
+      podSelector:
+        matchLabels:
+          lots.dev/sandbox: microvm
+    ports:
+    - protocol: TCP
+      port: 8088
+  # Cluster-internal central PostgreSQL proxy ingress from Substrate API server (:5433 only).
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+      podSelector:
+        matchLabels:
+          app: ate-api-server
+    ports:
+    - protocol: TCP
+      port: 5433
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: taskd
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: taskd
+    ports:
+    - protocol: TCP
+      port: 8080
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+      podSelector:
+        matchLabels:
+          app: ate-api-server
+    ports:
+    - protocol: TCP
+      port: 443
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+      podSelector:
+        matchLabels:
+          app: ate-idp-server
+    ports:
+    - protocol: TCP
+      port: 8443
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ate-system
+      podSelector:
+        matchLabels:
+          app: atenet-router
+    ports:
+    - protocol: TCP
+      port: 8443
+    - protocol: TCP
+      port: 8444
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 8080
+    - protocol: TCP
+      port: 4040
+  # Local Kubernetes API (443 on managed K8s, 6443 post-DNAT on kubeadm/K3s),
+  # outbound TLS 1.3 :443 to the control-plane portal (${BROKER_DOMAIN}:443),
+  # and outbound TLS 1.3 mTLS :9443 to direct SeaweedFS (${BROKER_DOMAIN}:9443, Option C2).
+  - ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 6443
+    - protocol: TCP
+      port: 9443
+  # Colocated Mode 1 post-DNAT egress to Service/caddy (443 -> containerPort 8443).
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: lots
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: caddy
+    ports:
+    - protocol: TCP
+      port: 8443
+  # Colocated Mode 1 post-DNAT egress to Service/seaweedfs-broker-s3 (9443 -> containerPort 9443).
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: lots
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: seaweedfs
+    ports:
+    - protocol: TCP
+      port: 9443
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: otel-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: otel-collector
+    ports:
+    - protocol: TCP
+      port: 4318
