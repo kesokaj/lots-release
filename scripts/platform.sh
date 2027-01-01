@@ -4504,7 +4504,7 @@ cmd_install_control_plane() {
     cp_session_reg="$(resolve_session_image_registry)"
     if is_in_cluster_zot_registry "$cp_session_reg"; then
       log "waiting for zot"
-      kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/zot --timeout=180s
+      kubectl --context "$CP_CONTEXT" -n lots rollout status statefulset/zot --timeout=180s
       local -a seed_args=(
         --context "$CP_CONTEXT"
         --tag "${SESSION_IMAGE_TAG:-v9}"
