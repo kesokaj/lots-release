@@ -492,6 +492,61 @@ def _select_platform_descriptor(doc: dict[str, Any], target_os: str, target_arch
     raise oci_push.OCIPushError(f"upstream multi-arch index has no {target_os}/{target_arch} manifest")
 
 
+_DOCKER_TO_OCI_CONFIG_MEDIA_TYPES = {
+    "application/vnd.docker.container.image.v1+json": "application/vnd.oci.image.config.v1+json",
+    "application/vnd.oci.image.config.v1+json": "application/vnd.oci.image.config.v1+json",
+}
+_DOCKER_TO_OCI_LAYER_MEDIA_TYPES = {
+    "application/vnd.docker.image.rootfs.diff.tar.gzip": "application/vnd.oci.image.layer.v1.tar+gzip",
+    "application/vnd.docker.image.rootfs.diff.tar": "application/vnd.oci.image.layer.v1.tar",
+    "application/vnd.docker.image.rootfs.diff.tar.zstd": "application/vnd.oci.image.layer.v1.tar+zstd",
+    "application/vnd.oci.image.layer.v1.tar+gzip": "application/vnd.oci.image.layer.v1.tar+gzip",
+    "application/vnd.oci.image.layer.v1.tar": "application/vnd.oci.image.layer.v1.tar",
+    "application/vnd.oci.image.layer.v1.tar+zstd": "application/vnd.oci.image.layer.v1.tar+zstd",
+}
+
+
+def _normalize_manifest_for_zot(
+    doc: dict[str, Any], media_type: str, raw: bytes, digest: str
+) -> tuple[str, bytes, str]:
+    """Convert Docker Schema 2 manifests to OCI v1 for OCI-strict Zot (BUG-084)."""
+    if media_type == "application/vnd.oci.image.manifest.v1+json":
+        return media_type, raw, digest
+    if media_type != "application/vnd.docker.distribution.manifest.v2+json":
+        raise oci_push.OCIPushError(f"unsupported manifest mediaType for OCI Zot: {media_type!r}")
+
+    norm_doc = dict(doc)
+    norm_doc["mediaType"] = "application/vnd.oci.image.manifest.v1+json"
+    cfg = doc.get("config")
+    if isinstance(cfg, dict):
+        cfg_mt = str(cfg.get("mediaType") or "").strip()
+        mapped_cfg = _DOCKER_TO_OCI_CONFIG_MEDIA_TYPES.get(cfg_mt)
+        if mapped_cfg is None:
+            raise oci_push.OCIPushError(f"unsupported Docker Schema 2 config mediaType for OCI Zot: {cfg_mt!r}")
+        norm_cfg = dict(cfg)
+        norm_cfg["mediaType"] = mapped_cfg
+        norm_doc["config"] = norm_cfg
+
+    layers = doc.get("layers")
+    if isinstance(layers, list):
+        norm_layers = []
+        for layer in layers:
+            if not isinstance(layer, dict):
+                raise oci_push.OCIPushError("upstream manifest layer descriptor must be a JSON object")
+            layer_mt = str(layer.get("mediaType") or "").strip()
+            mapped_layer = _DOCKER_TO_OCI_LAYER_MEDIA_TYPES.get(layer_mt)
+            if mapped_layer is None:
+                raise oci_push.OCIPushError(f"unsupported Docker Schema 2 layer mediaType for OCI Zot: {layer_mt!r}")
+            norm_layer = dict(layer)
+            norm_layer["mediaType"] = mapped_layer
+            norm_layers.append(norm_layer)
+        norm_doc["layers"] = norm_layers
+
+    norm_raw = json.dumps(norm_doc, separators=(",", ":")).encode("utf-8")
+    norm_digest = f"sha256:{hashlib.sha256(norm_raw).hexdigest()}"
+    return "application/vnd.oci.image.manifest.v1+json", norm_raw, norm_digest
+
+
 def copy_from_registry(
     *,
     src_ref: str,
@@ -558,6 +613,8 @@ def copy_from_registry(
             raise oci_push.OCIPushError("nested OCI indexes are not supported for --from-registry")
     elif "manifests" in doc:
         raise oci_push.OCIPushError("unexpected manifests array in non-index upstream manifest")
+
+    media_type, raw, digest = _normalize_manifest_for_zot(doc, media_type, raw, digest)
 
     if no_overwrite and oci_push._check_no_overwrite(zot_client, dst_repo, dst_tag, digest):
         return digest
