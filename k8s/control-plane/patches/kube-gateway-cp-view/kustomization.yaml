@@ -9,3 +9,5 @@ patches:
 - path: serviceaccount-patch.yaml
 - path: kube-gateway-patch.yaml
 - path: portal-patch.yaml
+commonAnnotations:
+  lots.dev/managed-by: lots

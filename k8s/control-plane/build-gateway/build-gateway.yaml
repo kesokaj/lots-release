@@ -6,11 +6,11 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: build-gateway
-  namespace: lots
+  namespace: lots-cp
 automountServiceAccountToken: false
 ---
 # Least-privilege RBAC scoped exclusively to namespace lots-builders.
-# Zero permissions in lots, ate-system, agent-sessions, or cluster-wide.
+# Zero permissions in lots-cp, ate-system, lots-sessions, or cluster-wide.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -36,13 +36,13 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: build-gateway
-  namespace: lots
+  namespace: lots-cp
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: build-gateway
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: build-gateway
 spec:
@@ -87,7 +87,7 @@ spec:
         - name: REGISTRY_PROXY_ADDR
           value: ":5001"
         - name: REGISTRY_PROXY_HOST
-          value: build-gateway-registry.lots.svc.cluster.local
+          value: build-gateway-registry.lots-cp.svc.cluster.local
         - name: ACTOR_JWT_ISSUER
           value: https://idp.ate-system.svc
         - name: ACTOR_JWT_AUDIENCE
@@ -95,7 +95,7 @@ spec:
         - name: ACTOR_JWT_CA_FILE
           value: /run/servicedns-ca/trust-bundle.pem
         - name: PORTAL_BROKER_JWKS_FEED_URL
-          value: http://portal.lots.svc.cluster.local:80/internal/brokers/jwks-feed
+          value: http://portal.lots-cp.svc.cluster.local:80/internal/brokers/jwks-feed
         - name: BROKER_JWKS_FEED_TOKEN
           valueFrom:
             secretKeyRef:
@@ -103,7 +103,7 @@ spec:
               key: token
               optional: true
         - name: ZOT_REGISTRY
-          value: zot.lots.svc.cluster.local:5000
+          value: zot.lots-cp.svc.cluster.local:5000
         - name: BUILDERS_NAMESPACE
           value: lots-builders
         - name: BUILDKIT_IMAGE
@@ -113,7 +113,7 @@ spec:
         - name: BUILDER_IDLE_TIMEOUT
           value: 15m
         - name: PORTAL_SHARED_IMAGES_URL
-          value: http://portal-sandbox.lots.svc.cluster.local:8084/internal/images/shared
+          value: http://portal-sandbox.lots-cp.svc.cluster.local:8084/internal/images/shared
         - name: BUILD_GATEWAY_AUTH_TOKEN
           valueFrom:
             secretKeyRef:
@@ -208,7 +208,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: build-gateway
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: build-gateway
 spec:
@@ -225,7 +225,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: build-gateway-registry
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: build-gateway
 spec:

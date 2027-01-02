@@ -1,16 +1,16 @@
 # Golden Image Procedure
 
-Build, verify, seed, push, import, auto-warm, and promote microVM sandbox images in Lots. Under `ADR-039` and `ADR-040`, public GHCR (`ghcr.io/kesokaj/lots-release`) hosts the 14 platform images, redistributable OSS `session-base:v9`, and signed `bundle:stable` artifacts. Your Control Plane's SeaweedFS-backed HTTPS Zot registry (`zot.lots.svc.cluster.local:5000/golden/*`) stays the primary runtime registry for `golden/session-base:v9`, locally built proprietary `golden/session-addons-{chrome,agents}:v9`, and custom golden images (or an optional external OCI v2 `SESSION_IMAGE_REGISTRY`).
+Build, verify, seed, push, import, auto-warm, and promote microVM sandbox images in Lots. Under `ADR-039` and `ADR-040`, public GHCR (`ghcr.io/kesokaj/lots-release`) hosts the 14 platform images, redistributable OSS `session-base:v10`, and signed `bundle:stable` artifacts. Your Control Plane's SeaweedFS-backed HTTPS Zot registry (`zot.lots-cp.svc.cluster.local:5000/golden/*`) stays the primary runtime registry for `golden/session-base:v10`, locally built proprietary `golden/session-addons-{chrome,agents}:v10`, and custom golden images (or an optional external OCI v2 `SESSION_IMAGE_REGISTRY`).
 
 ## Automatic First-Install Seeding and Local Addons (`ADR-040`)
 
-`make k8s-install-cp` automatically seeds CP Zot after `zot` and `portal` become ready, with zero Docker required for `session-base:v9` and local proprietary addons enabled by default.
+`make k8s-install-cp` automatically seeds CP Zot after `zot` and `portal` become ready, with zero Docker required for `session-base:v10` and local proprietary addons enabled by default.
 
 ```shell
-# First install: mirrors session-base:v9 from public GHCR (zero Docker) + builds/pushes local addons
+# First install: mirrors session-base:v10 from public GHCR (zero Docker) + builds/pushes local addons
 make k8s-install-cp
 
-# Opt out of local proprietary addons (base OSS session-base:v9 only)
+# Opt out of local proprietary addons (base OSS session-base:v10 only)
 make k8s-install-cp PLATFORM_FLAGS="--no-addons"
 
 # Build and push Chrome + claude/agy addons later from a workstation with Docker (native amd64, zero QEMU)
@@ -18,20 +18,20 @@ make install-session-addons
 ```
 
 How automatic first-install seeding works:
-1. Mirrors `SESSION_BASE_UPSTREAM_IMAGE` (from `config.env`, `$LOTS_STATE_DIR/images.env`, or public `images.env`) straight into CP Zot `golden/session-base:v9` via pure-Python stdlib `scripts/lib/oci_push.py --from-registry --skip-if-exists` over an isolated `127.0.0.1` `kubectl port-forward` with verified TLS SNI (`zot.lots.svc.cluster.local`).
-2. Builds and pushes `golden/session-addons-chrome:v9` and `golden/session-addons-agents:v9` from `docker/Dockerfile.addons` (in public `kesokaj/lots-release`) or `sandboxes/coding-agents/Dockerfile.addons` (in private `kesokaj/lots`) unless `--no-addons`, `INSTALL_SESSION_ADDONS=0`, or `--skip-session-seed` is set.
-3. On a headless baremetal control-plane VM without local `docker`, `session-base:v9` still seeds cleanly via pure Python, and addon installation logs a warning printing `make install-session-addons` instead of failing control-plane setup.
+1. Mirrors `SESSION_BASE_UPSTREAM_IMAGE` (from `config.env`, `$LOTS_STATE_DIR/images.env`, or public `images.env`) straight into CP Zot `golden/session-base:v10` via pure-Python stdlib `scripts/lib/oci_push.py --from-registry --skip-if-exists` over an isolated `127.0.0.1` `kubectl port-forward` with verified TLS SNI (`zot.lots-cp.svc.cluster.local`).
+2. Builds and pushes `golden/session-addons-chrome:v10` and `golden/session-addons-agents:v10` from `docker/Dockerfile.addons` (in public `kesokaj/lots-release`) or `sandboxes/coding-agents/Dockerfile.addons` (in private `kesokaj/lots`) unless `--no-addons`, `INSTALL_SESSION_ADDONS=0`, or `--skip-session-seed` is set.
+3. On a headless baremetal control-plane VM without local `docker`, `session-base:v10` still seeds cleanly via pure Python, and addon installation logs a warning printing `make install-session-addons` instead of failing control-plane setup.
 4. Re-running `make k8s-install-cp` checks Zot via `--skip-if-exists`, skipping redundant GHCR re-mirrors, addon rebuilds, and Portal restarts when `portal-settings` already matches.
 
 ## Populate or Refresh CP Zot Manually (`make install-session-image`)
 
-Run `make install-session-image` to re-seed `session-base:v9` from GHCR, build/push addons, push a pre-built tarball, or rebuild from private source.
+Run `make install-session-image` to re-seed `session-base:v10` from GHCR, build/push addons, push a pre-built tarball, or rebuild from private source.
 
 ```shell
-# Seed session-base:v9 from GHCR (zero Docker) + build/push local Chrome and claude/agy addons
+# Seed session-base:v10 from GHCR (zero Docker) + build/push local Chrome and claude/agy addons
 make install-session-image
 
-# Seed base OSS session-base:v9 only (zero Docker, skips proprietary addons)
+# Seed base OSS session-base:v10 only (zero Docker, skips proprietary addons)
 make install-session-image SESSION_IMAGE_FLAGS="--no-addons"
 
 # Build and push only the two proprietary addon layers (shortcut: make install-session-addons)
@@ -40,14 +40,14 @@ make install-session-addons
 # Push a pre-built local/remote OCI image or tar archive into golden/<name>:<tag>
 make install-session-image SESSION_IMAGE_FLAGS="--image ghcr.io/org/custom-session:v1 --repo golden/custom-session --tag v1"
 
-# Private kesokaj/lots only: build session-base:v9 locally from sandboxes/coding-agents/Dockerfile
+# Private kesokaj/lots only: build session-base:v10 locally from sandboxes/coding-agents/Dockerfile
 make install-session-image SESSION_IMAGE_FLAGS="--build-base"
 ```
 
 What `scripts/platform.sh install-session-image` does automatically:
-1. Opens an isolated `127.0.0.1` `kubectl port-forward` to `svc/zot:5000` in namespace `lots`.
+1. Opens an isolated `127.0.0.1` `kubectl port-forward` to `svc/zot:5000` in namespace `lots-cp`.
 2. Fetches the CP trust bundle (`ClusterTrustBundle/cp.podcert.lots.dev:identity:live`) and live Zot `portal` push credentials from `Secret/zot-portal-auth` in `--context` (falling back to local state only if absent).
-3. Streams `SESSION_BASE_UPSTREAM_IMAGE` via `scripts/lib/oci_push.py --from-registry` (or pushes an OCI/docker-save tarball via `--tar`) with verified TLS SNI (`zot.lots.svc.cluster.local`) and captures the immutable `@sha256:` digest.
+3. Streams `SESSION_BASE_UPSTREAM_IMAGE` via `scripts/lib/oci_push.py --from-registry` (or pushes an OCI/docker-save tarball via `--tar`) with verified TLS SNI (`zot.lots-cp.svc.cluster.local`) and captures the immutable `@sha256:` digest.
 4. Updates `$LOTS_STATE_DIR/images.env`, patches `ConfigMap/portal-settings` (`SESSION_IMAGE`, `SESSION_ADDON_CHROME_IMAGE`, `SESSION_ADDON_AGENTS_IMAGE`), restarts `Deployment/portal` only when refs changed, and refreshes `DaemonSet/session-image-prepull`.
 
 <details>
@@ -77,24 +77,24 @@ Platform binaries, redistributable base layers, and cluster-local runtime images
 
 | Registry | Variable and Default | Contents | Why |
 |---|---|---|---|
-| Public GHCR | `IMAGE_REGISTRY` (`ghcr.io/kesokaj/lots-release`) | 14 platform images (`:<shortsha>@sha256:`), redistributable OSS `session-base:v9@sha256:...` (`SESSION_BASE_UPSTREAM_IMAGE`), and signed `bundle:stable` | Zero-secret anonymous public pull for Control Plane, brokers, and custom golden `FROM` bases; override for private mirrors |
-| In-cluster HTTPS Zot | `SESSION_IMAGE_REGISTRY` (`zot.lots.svc.cluster.local:5000/golden`) | Primary runtime registry: `golden/session-base:vN`, locally built `golden/session-addons-{chrome,agents}:vN`, custom golden images, plus user/task builds | Keeps proprietary addons and custom org images inside CP SeaweedFS (`lots-images`) with zero external private registry |
+| Public GHCR | `IMAGE_REGISTRY` (`ghcr.io/kesokaj/lots-release`) | 14 platform images (`:<shortsha>@sha256:`), redistributable OSS `session-base:v10@sha256:...` (`SESSION_BASE_UPSTREAM_IMAGE`), and signed `bundle:stable` | Zero-secret anonymous public pull for Control Plane, brokers, and custom golden `FROM` bases; override for private mirrors |
+| In-cluster HTTPS Zot | `SESSION_IMAGE_REGISTRY` (`zot.lots-cp.svc.cluster.local:5000/golden`) | Primary runtime registry: `golden/session-base:vN`, locally built `golden/session-addons-{chrome,agents}:vN`, custom golden images, plus user/task builds | Keeps proprietary addons and custom org images inside CP SeaweedFS (`lots-images`) with zero external private registry |
 
-*   **Zero-secret broker pulls:** Colocated CP+Broker clusters pull `zot.lots.svc.cluster.local:5000/golden/*` directly using `atelet-combined-ca`. Remote adopted brokers pull via `https://<PORTAL_DOMAIN>/v2/zot/golden/*` with short-lived `broker` pull tokens (`ADR-025`, `ADR-028`, `ADR-039`).
+*   **Zero-secret broker pulls:** Colocated CP+Broker clusters pull `zot.lots-cp.svc.cluster.local:5000/golden/*` directly using `atelet-combined-ca`. Remote adopted brokers pull via `https://<PORTAL_DOMAIN>/v2/zot/golden/*` with short-lived `broker` pull tokens (`ADR-025`, `ADR-028`, `ADR-039`, `ADR-042`).
 *   **External-org isolation (`ADR-036`):** Brokers marked `owner="external"` can pull `session-base` only; Portal denies proprietary `session-addons-*` on `/v2/zot/golden/*` so external orgs mount their own addon images via broker-local `Secret/lots-broker-addon-registry-auth`.
 *   **Manifest format:** Prefer `--provenance=false` on session builds so Zot (or an external OCI v2 registry) stores one tagged manifest with accurate `sizeBytes` instead of an attestation index.
 *   **Tag discipline:** `SESSION_IMAGE_TAG` (`v9` in `versions.env`) is an immutable sequential OCI tag only (`^v[1-9][0-9]*$`), never a Git tag. Bump to `vN+1` on every changed rebuild; never overwrite a digest in place.
 
 ## Build and Push Custom Golden Images (`make build-golden-image` or Admin UI)
 
-Admins can extend public `ghcr.io/kesokaj/lots-release/session-base:v9` with team packages and push directly into CP Zot via `make build-golden-image`, or mirror any external OCI image from **Admin -> Golden images**.
+Admins can extend public `ghcr.io/kesokaj/lots-release/session-base:v10` with team packages and push directly into CP Zot via `make build-golden-image`, or mirror any external OCI image from **Admin -> Golden images**.
 
 ### Option A: Build a Custom Dockerfile and Push to CP Zot (`make build-golden-image`)
 
-Write a small `Dockerfile` starting from `ghcr.io/kesokaj/lots-release/session-base:v9` so your image inherits `lots-runner`, `lots-docker`, Wayland `labwc` + Selkies, `code-server`, and all sandbox contract checks automatically:
+Write a small `Dockerfile` starting from `ghcr.io/kesokaj/lots-release/session-base:v10` so your image inherits `lots-runner`, `lots-docker`, Wayland `labwc` + Selkies, `code-server`, and all sandbox contract checks automatically:
 
 ```dockerfile
-FROM ghcr.io/kesokaj/lots-release/session-base:v9
+FROM ghcr.io/kesokaj/lots-release/session-base:v10
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       postgresql-client redis-tools \
@@ -190,7 +190,7 @@ Only administrators can mutate golden images, and both the **active** and **defa
 Lots keeps both the base session image and all configured addon layers pre-pulled and auto-warmed by default so launches stay sub-second on new worker nodes.
 
 *   **Runtime Registry checkbox (`Auto-warm on nodes`):** **Admin -> Golden images -> Runtime Registry** exposes an **Auto-warm on nodes** checkbox in the toolbar bound to `autoWarmOnNewWorker` (default checked `true`). When enabled, Portal's `AutoWarmWatcher` checks ready worker pods every 30 seconds and warms golden `ActorTemplate` snapshots across online adopted brokers.
-*   **Node CRI pre-pull for base and addon layers (`DaemonSet/session-image-prepull`):** `scripts/platform.sh` (`deploy_session_image_prepull`, run by `install-substrate` and `install-session-image`) renders `k8s/broker/sessions/prepull/image-prepull-daemonset.yaml`. It runs only when namespace `agent-sessions` exists, so CP-only clusters skip it until a broker installs. Because `Dockerfile.addons` builds `FROM scratch` layers without `/bin/true`, it mounts configured addons as read-only Kubernetes `ImageVolume`s alongside `SESSION_IMAGE`. Those addons come from `SESSION_ADDON_CHROME_IMAGE`, `SESSION_ADDON_AGENTS_IMAGE`, and `SESSION_ADDON_IMAGE_VOLUMES`. On remote adopted brokers, `lots-agent`'s DaemonSet prepulls `SESSION_IMAGE`, while broker `install-substrate` and `atelet` attach configured addon `ImageVolume`s via `SESSION_ADDON_IMAGE_VOLUMES`.
+*   **Node CRI pre-pull for base and addon layers (`DaemonSet/session-image-prepull`):** `scripts/platform.sh` (`deploy_session_image_prepull`, run by `install-substrate` and `install-session-image`) renders `k8s/broker/sessions/prepull/image-prepull-daemonset.yaml`. It runs only when namespace `lots-sessions` exists, so CP-only clusters skip it until a broker installs. Because `Dockerfile.addons` builds `FROM scratch` layers without `/bin/true`, it mounts configured addons as read-only Kubernetes `ImageVolume`s alongside `SESSION_IMAGE`. Those addons come from `SESSION_ADDON_CHROME_IMAGE`, `SESSION_ADDON_AGENTS_IMAGE`, and `SESSION_ADDON_IMAGE_VOLUMES`. On remote adopted brokers, `lots-agent`'s DaemonSet prepulls `SESSION_IMAGE`, while broker `install-substrate` and `atelet` attach configured addon `ImageVolume`s via `SESSION_ADDON_IMAGE_VOLUMES`.
 
 ## Lots Sandbox Contract
 
@@ -214,13 +214,13 @@ Every custom or golden sandbox image must satisfy these runtime, security, and s
 
 ## Redistributable Base and Addon `ImageVolume` Layering (`ADR-036`)
 
-Place slow-changing base packages at the bottom of `Dockerfile` and fast-changing agent binaries at the top. `ADR-036` separates redistributable `session-base:v9` from proprietary Chrome, `claude`, and `agy` via Substrate GA read-only `ImageVolumeSource` (`virtiofs`) overlays.
+Place slow-changing base packages at the bottom of `Dockerfile` and fast-changing agent binaries at the top. `ADR-036` separates redistributable `session-base:v10` from proprietary Chrome, `claude`, and `agy` via Substrate GA read-only `ImageVolumeSource` (`virtiofs`) overlays.
 
 | Artifact | Dockerfile | Contents | Runtime Mountpoint |
 |---|---|---|---|
-| `session-base:v9` | `sandboxes/coding-agents/Dockerfile` | Ubuntu 24.04 DevEx CLIs, `code-server`, Selkies Wayland + `labwc`, 22 OSS Chrome shared libraries, static `google-chrome.desktop`, OSS `pi`, `fyr`, `lots-runner`; optional `INSTALL_GCLOUD=0` | Rootfs (empty `0755` `/opt/google/chrome` and `/opt/lots-addons/agents`) |
-| `session-addons-chrome:v9` | `docker/Dockerfile.addons` (`sandboxes/coding-agents/Dockerfile.addons` in private repo; `FROM scratch`, `amd64`) | GPG-key SHA-256 verified Chrome binary (or `--mirror-url` / `CHROME_DEB_URL` + `CHROME_DEB_SHA256`) | Read-only `/opt/google/chrome` |
-| `session-addons-agents:v9` | `docker/Dockerfile.addons` (`sandboxes/coding-agents/Dockerfile.addons` in private repo; `FROM scratch`) | `claude` (SHA-256 verified) and `agy` (SHA-512 verified) | Read-only `/opt/lots-addons/agents` (disjoint from OSS `/opt/agents/pi`) |
+| `session-base:v10` | `sandboxes/coding-agents/Dockerfile` | Ubuntu 24.04 DevEx CLIs, `code-server`, Selkies Wayland + `labwc`, 22 OSS Chrome shared libraries, static `google-chrome.desktop`, OSS `pi`, `fyr`, `lots-runner`; optional `INSTALL_GCLOUD=0` | Rootfs (empty `0755` `/opt/google/chrome` and `/opt/lots-addons/agents`) |
+| `session-addons-chrome:v10` | `docker/Dockerfile.addons` (`sandboxes/coding-agents/Dockerfile.addons` in private repo; `FROM scratch`, `amd64`) | GPG-key SHA-256 verified Chrome binary (or `--mirror-url` / `CHROME_DEB_URL` + `CHROME_DEB_SHA256`) | Read-only `/opt/google/chrome` |
+| `session-addons-agents:v10` | `docker/Dockerfile.addons` (`sandboxes/coding-agents/Dockerfile.addons` in private repo; `FROM scratch`) | `claude` (SHA-256 verified) and `agy` (SHA-512 verified) | Read-only `/opt/lots-addons/agents` (disjoint from OSS `/opt/agents/pi`) |
 
 ### Enable Digest-Pinned Addon Volumes
 
@@ -258,7 +258,7 @@ Expand the sections below to diagnose common build, push, runtime limit, and war
 <details>
 <summary>make install-session-image fails to reach CP Zot</summary>
 
-Confirm `CP_CONTEXT` points to the Control Plane cluster and `deploy/zot` plus `ClusterTrustBundle/cp.podcert.lots.dev:identity:live` are ready (`kubectl -n lots get pods -l app=zot`). Pass `SESSION_IMAGE_FLAGS="--dry-run"` to inspect the exact port-forward and target repository before retrying.
+Confirm `CP_CONTEXT` points to the Control Plane cluster and `deploy/zot` plus `ClusterTrustBundle/cp.podcert.lots.dev:identity:live` are ready (`kubectl -n lots-cp get pods -l app=zot`). Pass `SESSION_IMAGE_FLAGS="--dry-run"` to inspect the exact port-forward and target repository before retrying.
 
 </details>
 

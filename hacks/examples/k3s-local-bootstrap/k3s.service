@@ -1,0 +1,21 @@
+[Unit]
+Description=Lightweight Kubernetes (Lots single-node baremetal reference)
+Documentation=https://k3s.io
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+Delegate=yes
+KillMode=process
+Restart=always
+RestartSec=5s
+LimitNOFILE=1048576
+LimitNPROC=infinity
+LimitCORE=0
+TasksMax=infinity
+OOMScoreAdjust=-999
+ExecStart=/usr/local/bin/k3s server --config /etc/rancher/k3s/config.yaml
+
+[Install]
+WantedBy=multi-user.target

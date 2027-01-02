@@ -19,7 +19,7 @@ Lots applies defense-in-depth isolation between untrusted coding agent code, con
 *   **Mutable model catalog and budgets:** Model Gateway starts empty (`models: {}`) with zero built-in models. Admins manage models in **Admin -> Model Gateway**, synced daily with Google Cloud Billing (`C7E2-9256-1C43`).
 *   **Encrypted user secrets vault:** Portal encrypts user vault secrets in S3 `user-vault` with AES-256-GCM (`secret/lots-user-secrets-kek`, mode `0440`).
 *   **TLS 1.3 mTLS + ES256 outbound broker choke-point (`ADR-014`, `ADR-020`):** `lots-agent` and `broker-gateway` dial strictly outbound to DNS-only `BROKER_DOMAIN:443` with TLS 1.3 mTLS (`ConfigMap/broker-ca`), SPIFFE URI SANs, ES256 `X-Lots-Broker-JWT` tokens, and tiered `jti` replay checks on Caddy-isolated `portal:8089`. Broker clusters open zero inbound ports.
-*   **2-registry OCI split (`ADR-012`, `ADR-019`–`ADR-025`, `ADR-030`, `ADR-036`, `ADR-039`):** Public GHCR (`ghcr.io/kesokaj/lots-release`, or any custom OCI v2 `IMAGE_REGISTRY`) stores the 14 platform images and signed `bundle:<channel>` artifacts anonymously. In-cluster HTTPS Zot (`zot.lots.svc.cluster.local:5000/golden/*`, backed by SeaweedFS `lots-images`) stores `session-base:vN`, optional proprietary `session-addons-{chrome,agents}:vN` volume images, custom golden images, and sandbox builds. Remote adopted brokers hold zero registry keys and pull allowlisted platform images via `https://<PORTAL_DOMAIN>/v2/*` and golden images via `/v2/zot/golden/*` (external-org brokers pull only the 6 platform repos plus `session-base`). Colocated clusters pull directly from GHCR and CP Zot.
+*   **2-registry OCI split (`ADR-012`, `ADR-019`–`ADR-025`, `ADR-030`, `ADR-036`, `ADR-039`, `ADR-042`):** Public GHCR (`ghcr.io/kesokaj/lots-release`, or any custom OCI v2 `IMAGE_REGISTRY`) stores the 14 platform images and signed `bundle:<channel>` artifacts anonymously. In-cluster HTTPS Zot (`zot.lots-cp.svc.cluster.local:5000/golden/*`, backed by SeaweedFS `lots-images`) stores `session-base:vN`, optional proprietary `session-addons-{chrome,agents}:vN` volume images, custom golden images, and sandbox builds. Remote adopted brokers hold zero registry keys and pull allowlisted platform images via `https://<PORTAL_DOMAIN>/v2/*` and golden images via `/v2/zot/golden/*` (external-org brokers pull only the 6 platform repos plus `session-base`). Colocated clusters pull directly from GHCR and CP Zot.
 *   **Ephemeral GitHub HTTPS clones:** Selecting `github` workspace mode clones public or private repositories into `tmpfs` (`/tmp/lots-git/`) using `/internal/sandbox/vault/github-token` without persisting tokens on disk.
 *   **Cross-tenant `/images` isolation:** Zot `htpasswd` RBAC and Portal `user_image_metadata` scope pushes and private pulls per owner. Read-only cross-user pulls require explicit sharing.
 
@@ -55,7 +55,7 @@ Incorrect `kubectl` contexts or missing RBAC bindings block deployment scripts i
 | Symptom | Cause | Fix |
 |---|---|---|
 | `kubectl` times out | Cluster endpoint is unreachable or VPN is disconnected | Verify network access and refresh cluster credentials |
-| `403 Forbidden` on apply | Current account lacks namespace or cluster permissions | Grant required RBAC permissions for the `lots` namespace |
+| `403 Forbidden` on apply | Current account lacks namespace or cluster permissions | Grant required RBAC permissions for the `lots-cp` (and observability) namespaces |
 | Cluster context not found | `CP_CONTEXT` or `BROKER_CONTEXT` is stale | Update context names in `config.env` or pass CLI overrides |
 
 ### Authentication and Sign-In Errors
@@ -66,7 +66,7 @@ Caddy and `oauth2-proxy` protect the portal using Google OAuth or any configured
 |---|---|---|
 | `Error 400: redirect_uri_mismatch` | OAuth client lacks the portal callback URI | Add `https://<PORTAL_DOMAIN>/oauth2/callback` in Google Cloud Console |
 | `403 Forbidden` or `/login?denied=1` after login | Verified Google email or domain is not on the allowlist | Add the email or domain live in **Admin -> Access** |
-| `502 Bad Gateway` at login | `oauth2-proxy` or portal pod is not ready | Run `kubectl -n lots get pods` and inspect container logs |
+| `502 Bad Gateway` at login | `oauth2-proxy` or portal pod is not ready | Run `kubectl -n lots-cp get pods` and inspect container logs |
 | Google account rejected | Account is outside the configured workspace or test list | Add the email to your Google OAuth consent screen test users |
 
 ### Session Launch and Resume Issues
@@ -76,16 +76,16 @@ Session startup depends on warm worker slots, cached images, and healthy `broker
 | Symptom | Cause | Fix |
 |---|---|---|
 | Portal reports no capacity | All warm worker slots are busy | Increase `WORKER_REPLICAS` in `stack.env` or `config.env` and re-apply |
-| Session stuck resuming | Broker node is pulling a missing session image | Run `make install-session-image` to push `session-base:v9` (and optional `--with-addons`) into CP Zot `golden/*` |
+| Session stuck resuming | Broker node is pulling a missing session image | Run `make install-session-image` to push `session-base:v9` (addons enabled by default; pass `--no-addons` to skip) into CP Zot `golden/*` |
 | Slow initial launch | Worker node lacks local image layers or golden snapshot | Run **Pre-warm golden image** in **Admin -> Golden images** first |
-| Terminal fails to attach | `broker-gateway` or `atenet-router` is unreachable | Check logs with `kubectl -n broker-gateway logs deploy/broker-gateway` |
+| Terminal fails to attach | `broker-gateway` or `atenet-router` is unreachable | Check logs with `kubectl -n lots-broker-gateway logs deploy/broker-gateway` |
 
 ### Agent and Model Gateway Errors
 
-Inspect `model-gateway` logs inside namespace `lots` to diagnose upstream AI or catalog errors:
+Inspect `model-gateway` logs inside namespace `lots-cp` to diagnose upstream AI or catalog errors:
 
 ```shell
-kubectl -n lots logs deploy/model-gateway -c model-gateway --tail=20
+kubectl -n lots-cp logs deploy/model-gateway -c model-gateway --tail=20
 ```
 
 | Symptom | Cause | Fix |
@@ -94,7 +94,7 @@ kubectl -n lots logs deploy/model-gateway -c model-gateway --tail=20
 | `429 Session budget exceeded` | Session reached its configured dollar cap | Raise the cap in **Admin -> Settings** or **Admin -> Groups** |
 | `404 Model not found` | Model is not yet added to the mutable catalog or disabled | Add or enable the model in **Admin -> Model Gateway** |
 | `Pi` unavailable in `Subscription` mode | `Pi` requires `Model Garden` (`anthropic`/`vertex`, `gemini`, and `openai` routes) | Switch billing to `Model Garden` on `/new` or in the `Controls` drawer |
-| Empty Grafana panels | Collector cannot scrape metrics or wrong dashboard UID | Check OTel Collector logs and open Grafana UID `lots-platform` |
+| Empty Grafana panels | Collector cannot scrape metrics or wrong dashboard UID | Check `kubectl -n otel-system logs deploy/otel-collector` and `kubectl -n grafana get pods`, then open Grafana UID `lots-platform` |
 
 ## Component Recovery and High Availability
 

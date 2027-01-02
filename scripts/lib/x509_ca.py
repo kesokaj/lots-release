@@ -4,11 +4,12 @@ Avoids OpenSSL vs. macOS LibreSSL CLI differences (LibreSSL 3.3.6 lacks
 `openssl x509 -ext`) and avoids brittle substring greps over `-text` output.
 
 CLI usage:
-  python3 scripts/lib/x509_ca.py <ca.crt> <permitted-dns> [<permitted-dns> ...]
+  python3 scripts/lib/x509_ca.py <ca.crt> <permitted-constraint> [<permitted-constraint> ...]
 Exits 0 only when the single PEM certificate is a critical CA:TRUE, pathlen:0
 certificate with critical keyUsage (keyCertSign, cRLSign) and critical
-nameConstraints containing exclusively the exact permitted dNSName set (no
-excludedSubtrees, no other GeneralName types).
+nameConstraints containing exclusively the exact permitted dNSName and URI
+(`URI:<value>`) constraint set (no excludedSubtrees, no other GeneralName
+types).
 """
 
 from __future__ import annotations
@@ -90,6 +91,8 @@ def _extract_extensions(der: bytes) -> dict[bytes, tuple[bool, bytes]]:
     if len(cert_fields) != 3 or cert_fields[0][0] != 0x30:
         raise _DERError("invalid Certificate SEQUENCE")
     tbs_fields = _read_children(cert_fields[0][1])
+    if not tbs_fields or tbs_fields[0] != (0xA0, b"\x02\x01\x02"):
+        raise _DERError("certificate is not X.509v3")
     ext_wrappers = [val for tag, val in tbs_fields if tag == 0xA3]
     if len(ext_wrappers) != 1:
         raise _DERError("missing or duplicate X.509v3 extensions")
@@ -130,62 +133,86 @@ def _valid_key_usage(ext: tuple[bool, bytes] | None) -> bool:
     unused = bits[0]
     if unused and (bits[-1] & ((1 << unused) - 1)) != 0:
         return False
+    if len(bits) > 2 and bits[-1] == 0:
+        return False
     if len(bits) == 2 and unused > 1:
         return False
     # Bit 5 (0x04) = keyCertSign, bit 6 (0x02) = cRLSign.
     return (bits[1] & 0x06) == 0x06
 
 
-def _valid_name_constraints(ext: tuple[bool, bytes] | None, expected_dns: Sequence[str]) -> bool:
-    if ext is None or not ext[0] or not expected_dns:
+def _parse_expected_constraints(expected_constraints: Sequence[str]) -> list[tuple[int, str]] | None:
+    parsed: list[tuple[int, str]] = []
+    for entry in expected_constraints:
+        if entry.startswith("URI:"):
+            val = entry[4:]
+            if not val or val.startswith("URI:") or not val.isascii() or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in val):
+                return None
+            parsed.append((0x86, val))
+        else:
+            if not entry or ":" in entry or not entry.isascii() or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in entry):
+                return None
+            parsed.append((0x82, entry))
+    if len(parsed) != len(set(parsed)):
+        return None
+    return parsed
+
+
+def _valid_name_constraints(
+    ext: tuple[bool, bytes] | None, expected_constraints: Sequence[str]
+) -> bool:
+    if ext is None or not ext[0] or not expected_constraints:
+        return False
+    expected_pairs = _parse_expected_constraints(expected_constraints)
+    if expected_pairs is None:
         return False
     nc_parts = _read_children(_read_single(ext[1], 0x30))
     if len(nc_parts) != 1 or nc_parts[0][0] != 0xA0:
         return False
-    permitted: list[str] = []
+    permitted: list[tuple[int, str]] = []
     for tag, subtree_raw in _read_children(nc_parts[0][1]):
         if tag != 0x30:
             return False
         st_parts = _read_children(subtree_raw)
-        if len(st_parts) != 1 or st_parts[0][0] != 0x82:
+        if len(st_parts) != 1 or st_parts[0][0] not in (0x82, 0x86):
             return False
         try:
-            dns = st_parts[0][1].decode("ascii")
+            raw_val = st_parts[0][1].decode("ascii")
         except UnicodeDecodeError:
             return False
-        if not dns:
+        if not raw_val:
             return False
-        permitted.append(dns)
+        permitted.append((st_parts[0][0], raw_val))
     if len(permitted) != len(set(permitted)):
         return False
-    return sorted(permitted) == sorted(expected_dns)
+    return sorted(permitted) == sorted(expected_pairs)
 
 
-def check_ca_pem(pem_text: str, expected_dns: Sequence[str]) -> bool:
-    """Return True iff pem_text is a constrained CA matching expected_dns."""
+def check_ca_pem(pem_text: str, expected_constraints: Sequence[str]) -> bool:
+    """Return True iff pem_text is a constrained CA matching expected_constraints."""
     try:
         exts = _extract_extensions(_parse_single_pem_cert(pem_text))
         return (
             _valid_basic_constraints(exts.get(OID_BASIC_CONSTRAINTS))
             and _valid_key_usage(exts.get(OID_KEY_USAGE))
-            and _valid_name_constraints(exts.get(OID_NAME_CONSTRAINTS), expected_dns)
+            and _valid_name_constraints(exts.get(OID_NAME_CONSTRAINTS), expected_constraints)
         )
     except _DERError:
         return False
 
 
-def check_ca_file(path: str, expected_dns: Sequence[str]) -> bool:
+def check_ca_file(path: str, expected_constraints: Sequence[str]) -> bool:
     """Read a PEM certificate file and verify its CA extensions."""
     try:
         with open(path, "r", encoding="utf-8") as fh:
-            return check_ca_pem(fh.read(), expected_dns)
+            return check_ca_pem(fh.read(), expected_constraints)
     except (OSError, UnicodeDecodeError):
         return False
 
 
 def main(argv: Sequence[str]) -> int:
     if len(argv) < 3:
-        print("usage: x509_ca.py <ca.crt> <permitted-dns> [...]", file=sys.stderr)
+        print("usage: x509_ca.py <ca.crt> <permitted-constraint> [...]", file=sys.stderr)
         return 2
     return 0 if check_ca_file(argv[1], argv[2:]) else 1
 

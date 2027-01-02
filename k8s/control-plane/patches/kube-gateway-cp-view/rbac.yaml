@@ -40,7 +40,7 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: kube-gateway
-  namespace: lots
+  namespace: lots-cp
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

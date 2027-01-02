@@ -10,5 +10,5 @@ metadata:
     app.kubernetes.io/component: config
 data:
   buildkitd.toml: |
-    [registry."zot.lots.svc.cluster.local:5000"]
+    [registry."zot.lots-cp.svc.cluster.local:5000"]
       http = true

@@ -3,7 +3,9 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: default-deny
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
@@ -14,15 +16,17 @@ spec:
 # broker mTLS hop traffic on 8089 exclusively from caddy (ADR-020), HA peer-mesh
 # traffic on 8090 exclusively from sibling portal replicas (portal-headless:8090),
 # and sandbox Actor JWT calls on 8084 from ate-system/atenet-egress plus internal
-# policy polls from lots/internal-proxy only; calls DNS, in-cluster SeaweedFS S3,
+# policy polls from lots-cp/internal-proxy only; calls DNS, in-cluster SeaweedFS S3,
 # in-cluster model-gateway admin (8081), in-cluster git-gateway (8082), optional
-# Loki/Mimir/OTel Collector/Zot, sibling portal replicas (8090), and remote
+# Loki/Mimir/Tempo (grafana ns), OTel Collector (otel-system ns), Zot, sibling portal replicas (8090), and remote
 # sandbox broker gateways over TLS (443/8443).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: portal-control-plane
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchLabels:
@@ -90,7 +94,7 @@ spec:
           app.kubernetes.io/name: node-drain-sentinel
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: agent-sessions
+          kubernetes.io/metadata.name: lots-sessions
       podSelector:
         matchLabels:
           lots.dev/sandbox: microvm
@@ -162,21 +166,40 @@ spec:
     - protocol: TCP
       port: 8333
   - to:
-    - podSelector:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: grafana
+      podSelector:
         matchLabels:
           app.kubernetes.io/name: loki
     ports:
     - protocol: TCP
       port: 3100
   - to:
-    - podSelector:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: grafana
+      podSelector:
         matchLabels:
           app.kubernetes.io/name: mimir
     ports:
     - protocol: TCP
       port: 9009
   - to:
-    - podSelector:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: grafana
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: tempo
+    ports:
+    - protocol: TCP
+      port: 3200
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: otel-system
+      podSelector:
         matchLabels:
           app.kubernetes.io/name: otel-collector
     ports:
@@ -190,7 +213,7 @@ spec:
     - protocol: TCP
       port: 5000
   # Remote sandbox broker gateways (TLS 1.3 via LB 443/8443 or NodePort)
-  # and local Kubernetes API for read-only lots pod listing (443 / 6443).
+  # and local Kubernetes API for read-only lots-cp pod listing (443 / 6443).
   - ports:
     - protocol: TCP
       port: 443
@@ -209,7 +232,9 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: node-drain-sentinel-control-plane
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchLabels:
@@ -240,12 +265,14 @@ spec:
       port: 80
 ---
 # Portal PostgreSQL 18: accepts TCP 5432 strictly from portal, model-gateway,
-# portal-migrate, portal-import-json, and portal-pg-backup pods in namespace lots.
+# portal-migrate, portal-import-json, and portal-pg-backup pods in namespace lots-cp.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: portal-postgres-control-plane
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchLabels:
@@ -267,7 +294,9 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: portal-migrate-control-plane
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchExpressions:
@@ -298,7 +327,9 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: portal-pg-backup-control-plane
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchLabels:
@@ -329,7 +360,7 @@ spec:
     - protocol: TCP
       port: 8333
 ---
-# Model gateway: accepts model calls on 8080 from portal/caddy in namespace lots
+# Model gateway: accepts model calls on 8080 from portal/caddy in namespace lots-cp
 # (all broker traffic tunnels through portal /cp/model-gateway/* per ADR-014)
 # and admin calls from portal only on 8081; reaches DNS, portal (8080 JWKS feed),
 # portal-postgres (5432), metadata/WI, OTLP, and HTTPS model APIs.
@@ -337,7 +368,9 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: model-gateway-control-plane
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchLabels:
@@ -386,7 +419,10 @@ spec:
     - protocol: TCP
       port: 5432
   - to:
-    - podSelector:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: otel-system
+      podSelector:
         matchLabels:
           app.kubernetes.io/name: otel-collector
     ports:
@@ -413,7 +449,8 @@ spec:
       port: 987
 ---
 # SeaweedFS: dual-port ingress split — TCP 8333 is strictly CP-only (accepted
-# exclusively from authorized control-plane pods in namespace lots; L18, zero
+# exclusively from authorized control-plane pods in namespace lots-cp and
+# observability backends in namespace grafana; L18, zero
 # broker or sandbox namespaces), while TCP 9443 intentionally has no podSelector
 # so remote broker clusters can connect directly to the dedicated
 # seaweedfs-broker-s3 sidecar over TLS 1.3 mTLS + OIDC STS (Option C2). Egress
@@ -423,7 +460,9 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: seaweedfs-control-plane
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchLabels:
@@ -443,13 +482,22 @@ spec:
     - podSelector:
         matchLabels:
           app.kubernetes.io/name: zot
-    - podSelector:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: grafana
+      podSelector:
         matchLabels:
           app.kubernetes.io/name: loki
-    - podSelector:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: grafana
+      podSelector:
         matchLabels:
           app.kubernetes.io/name: mimir
-    - podSelector:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: grafana
+      podSelector:
         matchLabels:
           app.kubernetes.io/name: tempo
     - podSelector:
@@ -502,7 +550,9 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: actor-jwt-idp-egress
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchExpressions:
@@ -523,14 +573,16 @@ spec:
       port: 8443
 ---
 # Credential provider: accepts HTTP proxy lookup calls on 50052 strictly from
-# lots/portal (all broker cred-provider traffic tunnels through portal
+# lots-cp/portal (all broker cred-provider traffic tunnels through portal
 # /cp/cred-provider/* per ADR-014); reaches only cluster DNS (53) and SeaweedFS
-# S3 (8333) in namespace lots.
+# S3 (8333) in namespace lots-cp.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: cred-provider-control-plane
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchLabels:
@@ -571,7 +623,9 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: ssh-gateway-control-plane
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchLabels:
@@ -600,8 +654,8 @@ spec:
       port: 8080
 ---
 # Kube gateway (ADR-021): accepts /k8s/clusters/* HTTP/1.1 + WS/SPDY traffic on
-# TCP 8086 strictly from lots/caddy; reaches ONLY cluster DNS (53) and
-# lots/portal (8445 mTLS, for /internal/kube-auth/* and /internal/kube-tunnel/*).
+# TCP 8086 strictly from lots-cp/caddy; reaches ONLY cluster DNS (53) and
+# lots-cp/portal (8445 mTLS, for /internal/kube-auth/* and /internal/kube-tunnel/*).
 # Base install has ZERO egress to portal-postgres (5432), SeaweedFS (8333),
 # Zot (5000), portal:8080, portal:8089, portal:8090, or CP kube-apiserver
 # (443/6443); CP API egress is granted ONLY by the opt-in kube-gateway-cp-view
@@ -610,7 +664,9 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: kube-gateway-control-plane
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchLabels:
@@ -643,16 +699,18 @@ spec:
       port: 8445
 ---
 # Git gateway: accepts Smart HTTP and internal repo API calls on TCP 8082 ONLY
-# from lots/portal (all broker git traffic tunnels through portal /cp/git-gateway/*
-# per ADR-014). SSRF-hardened egress permits ONLY cluster DNS (53), lots/portal
-# (8080 JWKS feed), lots/seaweedfs (8333), and public Internet TCP 443 + 22
+# from lots-cp/portal (all broker git traffic tunnels through portal /cp/git-gateway/*
+# per ADR-014). SSRF-hardened egress permits ONLY cluster DNS (53), lots-cp/portal
+# (8080 JWKS feed), lots-cp/seaweedfs (8333), and public Internet TCP 443 + 22
 # excluding all RFC 1918, CGNAT, loopback, link-local/metadata, multicast,
 # reserved, and IPv6 special ranges.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: git-gateway-control-plane
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchLabels:
@@ -724,17 +782,19 @@ spec:
     - protocol: TCP
       port: 22
 ---
-# Build gateway: accepts BuildKit h2c gRPC on TCP 8083 ONLY from lots/portal
+# Build gateway: accepts BuildKit h2c gRPC on TCP 8083 ONLY from lots-cp/portal
 # (all broker build traffic tunnels through portal /cp/build-gateway/* per ADR-014)
 # and tenant-scoped OCI registry proxy traffic on TCP 5001 ONLY from
-# lots-builders/buildkit pods; reaches ONLY cluster DNS (53), lots/portal
-# (8080 JWKS feed & 8084 shared images), lots/zot (5000), per-user BuildKit pods
+# lots-builders/buildkit pods; reaches ONLY cluster DNS (53), lots-cp/portal
+# (8080 JWKS feed & 8084 shared images), lots-cp/zot (5000), per-user BuildKit pods
 # in lots-builders (1234), and local kube-apiserver (443/6443).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: build-gateway-control-plane
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchLabels:
@@ -803,13 +863,15 @@ spec:
       port: 6443
 ---
 # In-cluster Zot OCI registry: accepts registry pushes/pulls on TCP 5000 ONLY
-# from lots/portal and lots/build-gateway (never directly from lots-builders);
-# reaches DNS only.
+# from lots-cp/portal, lots-cp/build-gateway, and ate-system/atelet (never
+# directly from lots-builders); reaches DNS only.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: zot-control-plane
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchLabels:
@@ -852,7 +914,7 @@ spec:
 ---
 # Internal proxy: accepts h2c tunnel traffic on TCP 8087 ONLY from
 # ate-system/atenet-egress. At L3/L4, this NetworkPolicy restricts egress to
-# cluster DNS (kube-dns 53), lots/portal sandbox listener (8084; UI/admin 8080
+# cluster DNS (kube-dns 53), lots-cp/portal sandbox listener (8084; UI/admin 8080
 # blocked), ate-system/ate-idp-server (8443), and RFC 1918 private networks
 # (10.0.0.0/8 minus default kubeadm 10.244.0.0/16 Pod and 10.96.0.0/12 Service
 # CIDRs, 172.16.0.0/12, 192.168.0.0/16) — blocking public internet, cloud
@@ -865,7 +927,9 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: internal-proxy-control-plane
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchLabels:
@@ -934,7 +998,9 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: lots-updater-control-plane
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchLabels:

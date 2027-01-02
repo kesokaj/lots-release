@@ -7,7 +7,9 @@ apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
   name: taskd-egress
-  namespace: taskd
+  namespace: lots-taskd
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   endpointSelector:
     matchLabels:
@@ -55,13 +57,10 @@ spec:
         protocol: TCP
       - port: "8080"
         protocol: TCP
-  # OTel collector (OTLP HTTP) in broker otel-system or control-plane lots.
+  # OTel collector (OTLP HTTP) in unified otel-system (CP and broker, ADR-042).
   - toEndpoints:
     - matchLabels:
         "k8s:io.kubernetes.pod.namespace": otel-system
-        app.kubernetes.io/name: otel-collector
-    - matchLabels:
-        "k8s:io.kubernetes.pod.namespace": lots
         app.kubernetes.io/name: otel-collector
     toPorts:
     - ports:

@@ -7,14 +7,14 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: caddy
-  namespace: lots
+  namespace: lots-cp
 automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: caddy-config
-  namespace: lots
+  namespace: lots-cp
 data:
   Caddyfile: |
     {
@@ -32,7 +32,7 @@ data:
             }
         }
         on_demand_tls {
-            ask http://portal.lots.svc.cluster.local:80/internal/tls/ask
+            ask http://portal.lots-cp.svc.cluster.local:80/internal/tls/ask
         }
     }
 
@@ -67,7 +67,7 @@ data:
                     X-Frame-Options "SAMEORIGIN"
                     Referrer-Policy "same-origin"
                 }
-                reverse_proxy oauth2-proxy.lots.svc.cluster.local:4180
+                reverse_proxy oauth2-proxy.lots-cp.svc.cluster.local:4180
             }
             handle {
                 header {
@@ -96,11 +96,11 @@ data:
             @clear_with_code vars_regexp clear_code {http.request.uri.query.code} ^([A-Za-z0-9._-]{1,64})$
             handle @clear_with_code {
                 rewrite * /oauth2/sign_out?rd=/login%3Fcode%3D{re.clear_code.1}
-                reverse_proxy oauth2-proxy.lots.svc.cluster.local:4180
+                reverse_proxy oauth2-proxy.lots-cp.svc.cluster.local:4180
             }
             handle {
                 rewrite * /oauth2/sign_out?rd=/login
-                reverse_proxy oauth2-proxy.lots.svc.cluster.local:4180
+                reverse_proxy oauth2-proxy.lots-cp.svc.cluster.local:4180
             }
         }
 
@@ -124,7 +124,7 @@ data:
                 request_header -X-Forwarded-Access-Token
                 request_header -X-WEBAUTH-USER
 
-                forward_auth oauth2-proxy.lots.svc.cluster.local:4180 {
+                forward_auth oauth2-proxy.lots-cp.svc.cluster.local:4180 {
                     uri /oauth2/auth
                     copy_headers {
                         Authorization>X-Auth-Request-Id-Token
@@ -141,7 +141,7 @@ data:
                             redir * /login{uri} 302
                         }
                         handle {
-                            reverse_proxy portal.lots.svc.cluster.local:80
+                            reverse_proxy portal.lots-cp.svc.cluster.local:80
                         }
                     }
 
@@ -152,7 +152,7 @@ data:
                             query denied=*
                         }
                         handle @already_denied {
-                            reverse_proxy portal.lots.svc.cluster.local:80
+                            reverse_proxy portal.lots-cp.svc.cluster.local:80
                         }
                         handle {
                             header Strict-Transport-Security "max-age=31536000"
@@ -164,7 +164,7 @@ data:
                     }
                 }
 
-                reverse_proxy portal.lots.svc.cluster.local:80
+                reverse_proxy portal.lots-cp.svc.cluster.local:80
             }
         }
 
@@ -173,7 +173,7 @@ data:
             path / /login /login/* /healthz
         }
         handle @public {
-            reverse_proxy portal.lots.svc.cluster.local:80
+            reverse_proxy portal.lots-cp.svc.cluster.local:80
         }
 
         @public_bad_method {
@@ -225,13 +225,13 @@ data:
             }
             @adopt_valid path_regexp adopt_valid ^/adopt/[A-Za-z0-9_-]{32,64}(?:\.yaml|/register)$
             handle @adopt_yaml {
-                reverse_proxy portal.lots.svc.cluster.local:80 {
+                reverse_proxy portal.lots-cp.svc.cluster.local:80 {
                     header_up X-Forwarded-For {http.request.remote.host}
                     header_up X-Forwarded-Proto https
                 }
             }
             handle @adopt_reg {
-                reverse_proxy portal.lots.svc.cluster.local:80 {
+                reverse_proxy portal.lots-cp.svc.cluster.local:80 {
                     header_up X-Forwarded-For {http.request.remote.host}
                     header_up X-Forwarded-Proto https
                 }
@@ -274,7 +274,7 @@ data:
             }
             @oci_pull_valid path_regexp oci_pull_valid ^/v2(?:/?|/(?:[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*/)+(?:manifests|blobs)/[A-Za-z0-9_][A-Za-z0-9_.:-]*)$
             handle @oci_pull_read {
-                reverse_proxy portal.lots.svc.cluster.local:80 {
+                reverse_proxy portal.lots-cp.svc.cluster.local:80 {
                     header_up X-Forwarded-For {http.request.remote.host}
                     header_up X-Forwarded-Proto https
                     transport http {
@@ -309,7 +309,7 @@ data:
         # redirects, while unconditionally stripping untrusted identity headers.
         @api_token path /api/v1/*
         handle @api_token {
-            reverse_proxy portal.lots.svc.cluster.local:80 {
+            reverse_proxy portal.lots-cp.svc.cluster.local:80 {
                 header_up -X-Auth-Request-*
                 header_up -X-Goog-*
                 header_up -X-Forwarded-User
@@ -345,7 +345,7 @@ data:
             request_header -X-Lots-*
             request_header -Cookie
             request_header -Proxy-Authorization
-            reverse_proxy kube-gateway.lots.svc.cluster.local:8086 {
+            reverse_proxy kube-gateway.lots-cp.svc.cluster.local:8086 {
                 header_up X-Forwarded-For {http.request.remote.host}
                 header_up X-Forwarded-Proto https
                 transport http {
@@ -370,7 +370,7 @@ data:
                 request_header -X-Forwarded-Access-Token
                 request_header -X-WEBAUTH-USER
 
-                forward_auth oauth2-proxy.lots.svc.cluster.local:4180 {
+                forward_auth oauth2-proxy.lots-cp.svc.cluster.local:4180 {
                     uri /oauth2/auth
                     copy_headers {
                         Authorization>X-Auth-Request-Id-Token
@@ -420,7 +420,7 @@ data:
                 # Enforce dynamic admin policy via Portal (verifies Google ID
                 # token + live PVC Access Policy and returns verified email in
                 # X-WEBAUTH-USER).
-                forward_auth portal.lots.svc.cluster.local:80 {
+                forward_auth portal.lots-cp.svc.cluster.local:80 {
                     uri /internal/authz/admin
                     copy_headers {
                         X-WEBAUTH-USER
@@ -477,7 +477,7 @@ data:
                     X-Frame-Options "SAMEORIGIN"
                     Referrer-Policy "same-origin"
                 }
-                reverse_proxy grafana.lots.svc.cluster.local:3000 {
+                reverse_proxy grafana.grafana.svc.cluster.local:3000 {
                     header_up -X-Auth-Request-Id-Token
                     header_up -Authorization
                     header_up Cookie "(?:^|;\s*)__Host-lots_oauth[^=]*=[^;]*" ""
@@ -501,7 +501,7 @@ data:
                 request_header -X-Lots-Client-Region
                 request_header -CF-IPCountry
 
-                forward_auth oauth2-proxy.lots.svc.cluster.local:4180 {
+                forward_auth oauth2-proxy.lots-cp.svc.cluster.local:4180 {
                     uri /oauth2/auth
                     copy_headers {
                         Authorization>X-Auth-Request-Id-Token
@@ -615,22 +615,22 @@ data:
                 @portal_sse header_regexp Accept (?i)text/event-stream
                 @portal_stream_paths path /api/events /api/me/sessions/*/terminal /api/me/sessions/*/display /api/admin/sessions/*/terminal /api/admin/sessions/*/display /api/admin/storage/stream /api/admin/kubernetes/stream
                 handle @portal_ws {
-                    reverse_proxy portal.lots.svc.cluster.local:80 {
+                    reverse_proxy portal.lots-cp.svc.cluster.local:80 {
                         flush_interval -1
                     }
                 }
                 handle @portal_sse {
-                    reverse_proxy portal.lots.svc.cluster.local:80 {
+                    reverse_proxy portal.lots-cp.svc.cluster.local:80 {
                         flush_interval -1
                     }
                 }
                 handle @portal_stream_paths {
-                    reverse_proxy portal.lots.svc.cluster.local:80 {
+                    reverse_proxy portal.lots-cp.svc.cluster.local:80 {
                         flush_interval -1
                     }
                 }
                 handle {
-                    reverse_proxy portal.lots.svc.cluster.local:80
+                    reverse_proxy portal.lots-cp.svc.cluster.local:80
                 }
             }
         }
@@ -688,7 +688,7 @@ data:
         }
         @app_sse header_regexp Accept (?i)text/event-stream
         handle @app_ws {
-            reverse_proxy portal.lots.svc.cluster.local:80 {
+            reverse_proxy portal.lots-cp.svc.cluster.local:80 {
                 header_up Host {http.request.host}
                 header_up X-Forwarded-Host {http.request.host}
                 header_up X-Forwarded-Proto https
@@ -699,7 +699,7 @@ data:
             }
         }
         handle @app_sse {
-            reverse_proxy portal.lots.svc.cluster.local:80 {
+            reverse_proxy portal.lots-cp.svc.cluster.local:80 {
                 header_up Host {http.request.host}
                 header_up X-Forwarded-Host {http.request.host}
                 header_up X-Forwarded-Proto https
@@ -710,7 +710,7 @@ data:
             }
         }
         handle {
-            reverse_proxy portal.lots.svc.cluster.local:80 {
+            reverse_proxy portal.lots-cp.svc.cluster.local:80 {
                 header_up Host {http.request.host}
                 header_up X-Forwarded-Host {http.request.host}
                 header_up X-Forwarded-Proto https
@@ -756,7 +756,7 @@ data:
         # precede @broker_paths.
         @revtunnel_ws path /cp/tunnel /cp/agent/tunnel
         handle @revtunnel_ws {
-            reverse_proxy portal.lots.svc.cluster.local:8089 {
+            reverse_proxy portal.lots-cp.svc.cluster.local:8089 {
                 header_up X-Lots-Client-Cert-San {http.request.tls.client.san.uris.0}
                 header_up X-Lots-Client-Cert-Serial {http.request.tls.client.serial}
                 transport http {
@@ -772,7 +772,7 @@ data:
         # starvation and per-chunk flush overhead; must precede @broker_paths.
         @cp_s3 path /cp/s3 /cp/s3/*
         handle @cp_s3 {
-            reverse_proxy portal.lots.svc.cluster.local:8089 {
+            reverse_proxy portal.lots-cp.svc.cluster.local:8089 {
                 header_up X-Lots-Client-Cert-San {http.request.tls.client.san.uris.0}
                 header_up X-Lots-Client-Cert-Serial {http.request.tls.client.serial}
                 transport http {
@@ -787,7 +787,7 @@ data:
         # starvation and per-chunk flush overhead; must precede @broker_paths.
         @cp_git path /cp/git-gateway /cp/git-gateway/*
         handle @cp_git {
-            reverse_proxy portal.lots.svc.cluster.local:8089 {
+            reverse_proxy portal.lots-cp.svc.cluster.local:8089 {
                 header_up X-Lots-Client-Cert-San {http.request.tls.client.san.uris.0}
                 header_up X-Lots-Client-Cert-Serial {http.request.tls.client.serial}
                 transport http {
@@ -807,7 +807,7 @@ data:
             # (32 ax + 48 ate); 2 brokers = 160 concurrent PG streams vs Go's
             # default HTTP/2 MaxConcurrentStreams of 250 per h2c connection
             # (4+ brokers exceed 250 streams per h2c connection).
-            reverse_proxy portal.lots.svc.cluster.local:8089 {
+            reverse_proxy portal.lots-cp.svc.cluster.local:8089 {
                 header_up X-Lots-Client-Cert-San {http.request.tls.client.san.uris.0}
                 header_up X-Lots-Client-Cert-Serial {http.request.tls.client.serial}
                 transport http {
@@ -830,7 +830,7 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: caddy
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: caddy
 spec:
@@ -932,7 +932,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: caddy
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: caddy
 spec:

@@ -4,7 +4,9 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: portal-migrate
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
   labels:
     app.kubernetes.io/name: portal-migrate
 spec:

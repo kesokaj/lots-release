@@ -5,7 +5,9 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: portal-import-json
-  namespace: lots
+  namespace: lots-cp
+  annotations:
+    lots.dev/managed-by: lots
   labels:
     app.kubernetes.io/name: portal-import-json
 spec:

@@ -6,7 +6,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: lots-podcert-signer
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: lots-podcert-signer
     app.kubernetes.io/part-of: lots

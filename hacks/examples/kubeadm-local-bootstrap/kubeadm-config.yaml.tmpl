@@ -1,0 +1,28 @@
+# Single-node kubeadm v1.37+ configuration template (rendered by install.sh).
+# Reference example only — not part of the ADR-020 scripts/ installer.
+# Skips addon/kube-proxy so Cilium eBPF provides kubeProxyReplacement=true
+# with exact 1:1 parity against k3s-local-bootstrap.
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: InitConfiguration
+localAPIEndpoint:
+  advertiseAddress: "${NODE_IP}"
+  bindPort: 6443
+nodeRegistration:
+  name: "${NODE_NAME}"
+  criSocket: "unix:///run/containerd/containerd.sock"
+skipPhases:
+  - addon/kube-proxy
+---
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: ClusterConfiguration
+kubernetesVersion: "${KUBERNETES_VERSION}"
+controlPlaneEndpoint: "${NODE_IP}:6443"
+networking:
+  podSubnet: "${CLUSTER_POD_CIDR}"
+  serviceSubnet: "${CLUSTER_SERVICE_CIDR}"
+---
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+cgroupDriver: systemd
+containerRuntimeEndpoint: "unix:///run/containerd/containerd.sock"
+failSwapOn: false

@@ -5,7 +5,7 @@ apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: microvm-workers
-  namespace: agent-sessions
+  namespace: lots-sessions
   labels:
     workload: microvm
     lots.dev/sandbox: microvm

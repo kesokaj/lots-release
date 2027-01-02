@@ -4,3 +4,5 @@ resources:
 - caddy.yaml
 - oauth2-proxy.yaml
 - network-policy.yaml
+commonAnnotations:
+  lots.dev/managed-by: lots

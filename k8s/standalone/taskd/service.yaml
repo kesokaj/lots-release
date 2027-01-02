@@ -2,7 +2,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: taskd
-  namespace: taskd
+  namespace: lots-taskd
   labels:
     app.kubernetes.io/name: taskd
     app.kubernetes.io/part-of: lots

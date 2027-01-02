@@ -2,7 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: portal
-  namespace: lots
+  namespace: lots-cp
 spec:
   template:
     spec:

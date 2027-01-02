@@ -6,3 +6,5 @@ resources:
 - buildkitd-config.yaml
 - network-policy.yaml
 - admission-policy.yaml
+commonAnnotations:
+  lots.dev/managed-by: lots

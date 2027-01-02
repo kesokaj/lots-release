@@ -32,13 +32,13 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: broker-gateway
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: broker-gateway-pod-reader
-  namespace: agent-sessions
+  namespace: lots-sessions
 rules:
 - apiGroups: [""]
   resources: [pods]
@@ -57,7 +57,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: broker-gateway-pod-reader
-  namespace: agent-sessions
+  namespace: lots-sessions
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -65,7 +65,7 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: broker-gateway
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -89,13 +89,13 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: broker-gateway
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: broker-gateway-pod-reader
-  namespace: taskd
+  namespace: lots-taskd
 rules:
 - apiGroups: [""]
   resources: [pods, events]
@@ -105,7 +105,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: broker-gateway-pod-reader
-  namespace: taskd
+  namespace: lots-taskd
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -113,13 +113,13 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: broker-gateway
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: broker-gateway-pod-reader
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
 rules:
 - apiGroups: [""]
   resources: [pods, events]
@@ -129,7 +129,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: broker-gateway-pod-reader
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -137,13 +137,13 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: broker-gateway
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: broker-gateway
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
   labels:
     app.kubernetes.io/name: broker-gateway
 spec:
@@ -289,7 +289,7 @@ spec:
         - name: LEASE_NAME
           value: broker-gateway-heartbeat
         - name: LEASE_NAMESPACE
-          value: broker-gateway
+          value: lots-broker-gateway
         - name: POD_NAME
           valueFrom:
             fieldRef:
@@ -297,7 +297,7 @@ spec:
         - name: DRAIN_DELAY
           value: 5s
         - name: TASKD_ADDR
-          value: taskd.taskd.svc.cluster.local:8080
+          value: taskd.lots-taskd.svc.cluster.local:8080
         - name: SUBSTRATE_ADDR
           value: api.ate-system.svc.cluster.local:443
         - name: SUBSTRATE_AUTHORITY
@@ -325,7 +325,7 @@ spec:
         - name: CRED_PROXY_ALLOWED_SPIFFE_ID
           value: spiffe://cluster.local/ns/ate-system/sa/atenet-egress
         - name: WORKER_NAMESPACE
-          value: agent-sessions
+          value: lots-sessions
         - name: ALLOWED_ATESPACES
           value: global,scenario,lab,demo1,demo2,burst
         - name: ALLOWED_ATESPACE_PREFIXES

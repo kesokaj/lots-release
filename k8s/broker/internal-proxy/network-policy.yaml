@@ -1,4 +1,4 @@
-# NetworkPolicy for broker-local internal-proxy in namespace broker-gateway.
+# NetworkPolicy for broker-local internal-proxy in namespace lots-broker-gateway.
 # Accepts h2c tunnel traffic on TCP 8087 ONLY from ate-system/atenet-egress;
 # reaches ONLY cluster DNS (53), broker-gateway-sandbox (8088), local
 # ate-system/ate-idp-server (8443), and RFC 1918 private networks (excluding
@@ -7,7 +7,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: internal-proxy-broker
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
 spec:
   podSelector:
     matchLabels:

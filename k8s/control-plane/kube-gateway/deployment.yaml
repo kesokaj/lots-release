@@ -13,7 +13,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: kube-gateway
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: kube-gateway
     app.kubernetes.io/part-of: lots
@@ -69,7 +69,7 @@ spec:
         # Service/portal exposes port 8445 -> containerPort 8445 (internal mTLS,
         # ADR-028); NetworkPolicy gates pod port 8445 exclusively.
         - name: PORTAL_URL
-          value: https://portal.lots.svc.cluster.local:8445
+          value: https://portal.lots-cp.svc.cluster.local:8445
         - name: CP_TLS_BUNDLE_FILE
           value: /run/lots-cp-tls/credential-bundle.pem
         - name: CP_TLS_CA_FILE

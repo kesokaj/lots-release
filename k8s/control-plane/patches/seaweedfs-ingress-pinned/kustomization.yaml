@@ -12,9 +12,11 @@ patches:
     kind: StatefulSet
     metadata:
       name: seaweedfs
-      namespace: lots
+      namespace: lots-cp
     spec:
       template:
         spec:
           nodeSelector:
             lots.dev/ingress: "true"
+commonAnnotations:
+  lots.dev/managed-by: lots

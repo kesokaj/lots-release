@@ -56,13 +56,13 @@ BROKER_CONTEXT="$(config_value BROKER_CONTEXT)"
 PROJECT_ID="$(config_value PROJECT_ID)"
 PROJECT_ID="${PROJECT_ID:-${GOOGLE_CLOUD_PROJECT:-}}"
 readonly DEFAULT_IMAGE_REGISTRY="ghcr.io/kesokaj/lots-release"
-readonly DEFAULT_SESSION_IMAGE_REGISTRY="zot.lots.svc.cluster.local:5000/golden"
+readonly DEFAULT_SESSION_IMAGE_REGISTRY="zot.lots-cp.svc.cluster.local:5000/golden"
 
 IMAGE_REGISTRY="$(config_value IMAGE_REGISTRY)"
 SESSION_IMAGE_REGISTRY="$(config_value SESSION_IMAGE_REGISTRY)"
 LOTS_OCI_SOURCE_URL="$(config_value LOTS_OCI_SOURCE_URL)"
 SESSION_IMAGE_TAG="$(config_value SESSION_IMAGE_TAG)"
-SESSION_IMAGE_TAG="${SESSION_IMAGE_TAG:-v9}"
+SESSION_IMAGE_TAG="${SESSION_IMAGE_TAG:-v10}"
 SESSION_BASE_UPSTREAM_IMAGE="$(config_value SESSION_BASE_UPSTREAM_IMAGE)"
 INSTALL_SESSION_ADDONS="$(config_value INSTALL_SESSION_ADDONS)"
 INSTALL_SESSION_ADDONS="${INSTALL_SESSION_ADDONS:-1}"
@@ -150,14 +150,14 @@ Commands:
       --seq <N>                         Explicit monotonic release bundle sequence (default: 0 = auto-increment from remote, 1 on 404)
       --notes <text>                    Optional release notes (<= 512 bytes) for published bundle
   publish-session-base [flags]          Publish redistributable OSS session-base:vN to IMAGE_REGISTRY (ADR-040)
-      --tag <vN>                        Sequential session tag (default: SESSION_IMAGE_TAG or v9)
+      --tag <vN>                        Sequential session tag (default: SESSION_IMAGE_TAG or v10)
       --image <REF_OR_TAR>              Existing linux/amd64 OCI/docker-save tar or Docker image ref to publish
       --force-session-tag               Overwrite an existing remote session-base:<tag> even if remote digest differs
       --no-push                         Build/tag locally without remote login, push, or rewriting images.env
       --skip-login                      Skip isolated transient OCI registry login and preserve caller DOCKER_CONFIG
       --dry-run                         Print planned publish ref without pushing or mutating images.env
   install-session-image [flags]         Seed golden session-base from public GHCR (zero Docker) and build/push local addons into CP Zot (ADR-040)
-      --tag <vN>                        Sequential session tag (default: SESSION_IMAGE_TAG or v9)
+      --tag <vN>                        Sequential session tag (default: SESSION_IMAGE_TAG or v10)
       --force-session-tag               Overwrite an existing Zot <repo>:<tag> even if remote digest differs
       --with-addons                     Build and push golden/session-addons-{chrome,agents}:<tag> (default on for golden/session-base)
       --no-addons                       Skip building/pushing local proprietary addons (base OSS session image only)
@@ -212,7 +212,7 @@ Commands:
   install-broker-gateway <broker-id>    Install broker-gateway TLS endpoint and register with control plane
       --bootstrap                       Deploy PG-tunnel-only bootstrap mode without Substrate podCertificate mounts
       --no-register                     Skip control-plane broker_allowlist enrollment and broker DB provisioning
-  uninstall-broker-gateway <broker-id>  Remove broker-gateway namespace from a broker cluster
+  uninstall-broker-gateway <broker-id>  Remove lots-broker-gateway namespace from a broker cluster
   install-broker <broker-id>            Install full broker stack (2-step broker-gateway bootstrap, Substrate, taskd) and register
   prepare-broker <broker-id> [--out F] [--enrolled]
                                         Bootstrap broker-gateway and export a portable JSON adopt bundle; pass --enrolled after CP adopt-bundle/enroll-broker
@@ -225,10 +225,10 @@ Commands:
 Environment variables:
   PROJECT_ID / GOOGLE_CLOUD_PROJECT     Optional GCP project for Google OIDC, Vertex AI, and --with-gcp-observability (ADR-036 / ADR-039; never derives GAR)
   IMAGE_REGISTRY                        OCI registry prefix for the 14 platform images + signed bundles (default: ghcr.io/kesokaj/lots-release)
-  SESSION_IMAGE_REGISTRY                OCI registry prefix for session-base:vN and golden images (default: zot.lots.svc.cluster.local:5000/golden)
+  SESSION_IMAGE_REGISTRY                OCI registry prefix for session-base:vN and golden images (default: zot.lots-cp.svc.cluster.local:5000/golden)
   GHCR_TOKEN                            Optional GHCR write:packages token for `build` pushes to ghcr.io (secret; belongs in config.env; falls back to GITHUB_TOKEN or `gh auth token`)
   LOTS_OCI_SOURCE_URL                   Optional org.opencontainers.image.source label URL (defaults to https://github.com/kesokaj/lots-release only for ghcr.io/kesokaj/lots-release)
-  SESSION_IMAGE_TAG                     Immutable sequential OCI tag for session-base:vN (default: v9 from versions.env; not a Git tag)
+  SESSION_IMAGE_TAG                     Immutable sequential OCI tag for session-base:vN (default: v10 from versions.env; not a Git tag)
   CP_CONTEXT                            kubectl context for the control-plane cluster (default: current context)
   BROKER_CONTEXT                        kubectl context for the target sandbox-broker cluster
   GCP_CREDENTIALS_FILE                  SA JSON key file (e.g. ~/.lots/model-gateway-key.json) mounted into model-gateway (required when PROJECT_ID is set unless ALLOW_NO_GCP_CREDENTIALS=1)
@@ -364,9 +364,284 @@ ensure_oauth_cookie_secret() {
   fi
 }
 
+_normalize_control_plane_origin() {
+  local LC_ALL=C
+  local raw="$1" require_https="${2:-0}" lower="" rest="" host="" port=""
+  local host_re='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$'
+  (( ${#raw} <= 2048 )) ||
+    die "invalid control-plane URL (exceeds 2048-byte limit)"
+  [[ "$raw" =~ ^[[:graph:]]+$ ]] ||
+    die "invalid control-plane URL (whitespace or control characters not allowed)"
+  lower="${raw,,}"
+  if [[ "$lower" == http://* ]]; then
+    die "invalid control-plane URL (http:// is not allowed, use https://)"
+  fi
+  if [[ "$lower" == *://* ]]; then
+    [[ "$lower" == https://* ]] ||
+      die "invalid control-plane URL (must use https://)"
+    rest="${lower#https://}"
+  elif (( require_https )); then
+    die "invalid LOTS_CONTROL_PLANE_URL (must start with https://)"
+  else
+    rest="$lower"
+  fi
+  if [[ "$rest" == */ ]]; then
+    rest="${rest%/}"
+  fi
+  if [[ "$rest" == */* || "$rest" == *\?* || "$rest" == *#* || "$rest" == *@* ]]; then
+    die "invalid control-plane URL (must be an https:// origin without userinfo, path, query, or fragment)"
+  fi
+  if [[ "$rest" == *:* ]]; then
+    host="${rest%%:*}"
+    port="${rest#*:}"
+    if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( 10#$port < 1 || 10#$port > 65535 )); then
+      die "invalid port in control-plane URL"
+    fi
+    if [[ "$port" == "443" ]]; then
+      port=""
+    fi
+  else
+    host="$rest"
+  fi
+  if [[ -z "$host" || ${#host} -gt 253 || "$host" == .* || "$host" == *. || "$host" == *..* || ! "$host" =~ $host_re ]]; then
+    die "invalid host in control-plane URL"
+  fi
+  if [[ -n "$port" ]]; then
+    printf 'https://%s:%s\n' "$host" "$port"
+  else
+    printf 'https://%s\n' "$host"
+  fi
+}
+
+resolve_control_plane_url() {
+  if (( $# > 0 )) && [[ -n "${1:-}" ]]; then
+    _normalize_control_plane_origin "$1" 0
+    return 0
+  fi
+  if [[ -n "${LOTS_CONTROL_PLANE_URL:-}" ]]; then
+    _normalize_control_plane_origin "$LOTS_CONTROL_PLANE_URL" 1
+    return 0
+  fi
+  if [[ -n "${PORTAL_DOMAIN:-}" ]]; then
+    _normalize_control_plane_origin "$PORTAL_DOMAIN" 0
+    return 0
+  fi
+}
+
+export_control_plane_url() {
+  local cp_url=""
+  if (( $# > 0 )) && [[ -n "${1:-}" ]]; then
+    cp_url="$(resolve_control_plane_url "$1")"
+  else
+    cp_url="$(resolve_control_plane_url)"
+  fi
+  if [[ -n "$cp_url" ]]; then
+    LOTS_CONTROL_PLANE_URL="$cp_url"
+    export LOTS_CONTROL_PLANE_URL
+  fi
+}
+
+_kustomize_stdin_with_overlay() {
+  local overlay="$1"
+  (
+    umask 077
+    local tmp_dir=""
+    tmp_dir="$(mktemp -d)" || exit 1
+    chmod 700 "$tmp_dir" || { rm -rf "$tmp_dir" 2>/dev/null || true; exit 1; }
+    trap 'rm -rf "$tmp_dir" 2>/dev/null || true' EXIT
+    trap 'rm -rf "$tmp_dir" 2>/dev/null || true; exit 130' INT
+    trap 'rm -rf "$tmp_dir" 2>/dev/null || true; exit 143' TERM
+    cat >"$tmp_dir/all.yaml"
+    if [[ ! -s "$tmp_dir/all.yaml" ]]; then
+      exit 0
+    fi
+    printf 'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n- all.yaml\n%s\n' \
+      "$overlay" >"$tmp_dir/kustomization.yaml"
+    kubectl kustomize "$tmp_dir"
+  )
+}
+
+annotate_k8s_stdin() {
+  local LC_ALL=C
+  local cp_url="" overlay=""
+  cp_url="$(resolve_control_plane_url)"
+  if [[ -n "$cp_url" ]]; then
+    cp_url="$(_normalize_control_plane_origin "$cp_url" 1)"
+  fi
+  overlay=$'commonAnnotations:\n  lots.dev/managed-by: lots'
+  if [[ -n "$cp_url" ]]; then
+    overlay+=$'\n  lots.dev/control-plane: "'"${cp_url}"'"'
+  fi
+  _kustomize_stdin_with_overlay "$overlay"
+}
+
+apply_k8s_annotated() {
+  local ctx="$1"
+  annotate_k8s_stdin | kubectl --context "$ctx" apply -f -
+}
+
+inject_deployment_control_plane_env_stdin() {
+  local LC_ALL=C
+  local deploy_name="$1" container_name="$2" ns="$3" cp_url="" overlay=""
+  local dns_label_re='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+  [[ "$deploy_name" =~ $dns_label_re ]] ||
+    die "invalid deployment name for control-plane env injection: ${deploy_name}"
+  [[ "$container_name" =~ $dns_label_re ]] ||
+    die "invalid container name for control-plane env injection: ${container_name}"
+  [[ "$ns" =~ $dns_label_re ]] ||
+    die "invalid namespace for control-plane env injection: ${ns}"
+  cp_url="$(resolve_control_plane_url)"
+  if [[ -z "$cp_url" ]]; then
+    cat
+    return 0
+  fi
+  cp_url="$(_normalize_control_plane_origin "$cp_url" 1)"
+  overlay="$(cat <<EOF
+patches:
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: ${deploy_name}
+      namespace: ${ns}
+    spec:
+      template:
+        spec:
+          containers:
+          - name: ${container_name}
+            env:
+            - name: LOTS_CONTROL_PLANE_URL
+              value: "${cp_url}"
+EOF
+)"
+  _kustomize_stdin_with_overlay "$overlay"
+}
+
+has_colocated_cp_otel() {
+  local ctx="$1" rc=0
+  (
+    local LC_ALL=C
+    export LC_ALL
+    umask 077
+    local err_file="" comp="" err_msg="" trimmed_err="" safe_err=""
+    err_file="$(mktemp)" || {
+      printf '%s\n' "unable to create temp file while checking colocated cp-otel on ${ctx}" >&2
+      exit 2
+    }
+    trap 'rm -f "$err_file" 2>/dev/null || true' EXIT
+    trap 'rm -f "$err_file" 2>/dev/null || true; exit 130' INT
+    trap 'rm -f "$err_file" 2>/dev/null || true; exit 143' TERM
+
+    local spec="" ns="" kind="" name="" want_res_nf="" want_ns_nf=""
+    for spec in \
+      'otel-system|deployment|otel-collector|Error from server (NotFound): deployments.apps "otel-collector" not found|Error from server (NotFound): namespaces "otel-system" not found' \
+      'otel-logs|daemonset|otel-collector-logs|Error from server (NotFound): daemonsets.apps "otel-collector-logs" not found|Error from server (NotFound): namespaces "otel-logs" not found'
+    do
+      IFS='|' read -r ns kind name want_res_nf want_ns_nf <<<"$spec"
+      if comp="$(kubectl --context "$ctx" -n "$ns" get "$kind" "$name" \
+        -o jsonpath='{.metadata.labels.lots\.dev/component}' 2>"$err_file")"; then
+        if [[ "$comp" == "cp-otel" ]]; then
+          exit 0
+        fi
+        continue
+      fi
+      err_msg="$(<"$err_file")"
+      trimmed_err="$err_msg"
+      while [[ "$trimmed_err" == *$'\n' || "$trimmed_err" == *$'\r' ]]; do
+        trimmed_err="${trimmed_err%?}"
+      done
+      if [[ "$trimmed_err" == "$want_res_nf" || "$trimmed_err" == "$want_ns_nf" ]]; then
+        continue
+      fi
+      safe_err="$(printf '%s' "${err_msg:-kubectl exited non-zero}" | LC_ALL=C tr '\n\r\t' '   ' | LC_ALL=C tr -cd '\040-\176')"
+      printf '%s\n' "failed to inspect ${ns}/${kind}/${name} on ${ctx}: ${safe_err:-kubectl exited non-zero}" >&2
+      exit 2
+    done
+    exit 1
+  ) || rc=$?
+  if (( rc == 0 )); then
+    return 0
+  elif (( rc == 1 )); then
+    return 1
+  fi
+  die "failed to check colocated cp-otel workloads on ${ctx}"
+}
+
+delete_lots_owned_namespace() {
+  local ctx="$1" ns="$2"
+  shift 2
+  local rc=0
+  (
+    local LC_ALL=C
+    export LC_ALL
+    umask 077
+    local err_file="" ns_json="" err_msg="" trimmed_err="" safe_err="" py_rc=0
+    err_file="$(mktemp)" || {
+      warn "unable to create temp file while checking ownership of namespace ${ns} on ${ctx}; skipping deletion"
+      exit 1
+    }
+    trap 'rm -f "$err_file" 2>/dev/null || true' EXIT
+    trap 'rm -f "$err_file" 2>/dev/null || true; exit 130' INT
+    trap 'rm -f "$err_file" 2>/dev/null || true; exit 143' TERM
+
+    if ns_json="$(kubectl --context "$ctx" get namespace "$ns" -o json 2>"$err_file")"; then
+      if python3 -c '
+import json, sys
+try:
+    doc = json.load(sys.stdin)
+except Exception:
+    sys.exit(2)
+if not isinstance(doc, dict):
+    sys.exit(2)
+meta = doc.get("metadata")
+if not isinstance(meta, dict):
+    sys.exit(2)
+ann = meta.get("annotations")
+lbl = meta.get("labels")
+owned = (
+    (isinstance(ann, dict) and ann.get("lots.dev/managed-by") == "lots")
+    or (isinstance(lbl, dict) and lbl.get("app.kubernetes.io/part-of") == "lots")
+)
+sys.exit(0 if owned else 1)
+' <<<"$ns_json"; then
+        exit 0
+      else
+        py_rc=$?
+        if (( py_rc == 1 )); then
+          warn "skipping deletion of namespace ${ns} on ${ctx}: missing lots.dev/managed-by=lots annotation or app.kubernetes.io/part-of=lots label"
+          exit 1
+        fi
+        printf '%s\n' "failed to parse namespace ${ns} metadata JSON on ${ctx}" >&2
+        exit 2
+      fi
+    fi
+    err_msg="$(<"$err_file")"
+    trimmed_err="$err_msg"
+    while [[ "$trimmed_err" == *$'\n' || "$trimmed_err" == *$'\r' ]]; do
+      trimmed_err="${trimmed_err%?}"
+    done
+    if [[ "$trimmed_err" == "Error from server (NotFound): namespaces \"${ns}\" not found" ]]; then
+      exit 1
+    fi
+    safe_err="$(printf '%s' "${err_msg:-kubectl exited non-zero}" | LC_ALL=C tr '\n\r\t' '   ' | LC_ALL=C tr -cd '\040-\176')"
+    printf '%s\n' "failed to inspect namespace ${ns} on ${ctx}: ${safe_err:-kubectl exited non-zero}" >&2
+    exit 2
+  ) || rc=$?
+  if (( rc == 0 )); then
+    kubectl --context "$ctx" delete namespace "$ns" --ignore-not-found "$@"
+    return 0
+  elif (( rc == 1 )); then
+    return 0
+  fi
+  die "failed to verify ownership of namespace ${ns} on ${ctx}"
+}
+
 apply_secret_from_files() {
   local ctx="$1" ns="$2" name="$3"
   shift 3
+  if declare -F export_control_plane_url >/dev/null; then
+    export_control_plane_url
+  fi
   python3 "$py_k8s" secret-from-files "$ns" "$name" "$@" |
     kubectl --context "$ctx" apply -f -
 }
@@ -382,7 +657,7 @@ ensure_k8s_hex_secret() {
 
 ensure_ssh_gateway_host_key_secret() {
   local ctx="$1"
-  if kubectl --context "$ctx" -n lots get secret ssh-gateway-host-key >/dev/null 2>&1; then
+  if kubectl --context "$ctx" -n lots-cp get secret ssh-gateway-host-key >/dev/null 2>&1; then
     return 0
   fi
   local key_path="$STATE_DIR/secrets/ssh_host_ed25519_key"
@@ -402,9 +677,10 @@ ensure_ssh_gateway_host_key_secret() {
       mv "${tmp_dir}/ssh_host_ed25519_key.pub" "${key_path}.pub"
     fi
   fi
-  kubectl --context "$ctx" -n lots create secret generic ssh-gateway-host-key \
+  kubectl --context "$ctx" -n lots-cp create secret generic ssh-gateway-host-key \
     --from-file="ssh_host_ed25519_key=${key_path}" \
-    --dry-run=client -o yaml | kubectl --context "$ctx" apply -f -
+    --dry-run=client -o yaml |
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi
 }
 
 resolve_broker_servicedns_webhook_ca_b64() {
@@ -485,28 +761,29 @@ apply_broker_gateway_config() {
   if (( has_portal_ca )); then
     args+=(--from-literal="PORTAL_CA_FILE=/etc/broker-gateway/portal-ca/ca.crt")
   fi
-  kubectl --context "$broker_ctx" -n broker-gateway create configmap broker-gateway-config \
+  kubectl --context "$broker_ctx" -n lots-broker-gateway create configmap broker-gateway-config \
     "${args[@]}" \
-    --dry-run=client -o yaml | kubectl --context "$broker_ctx" apply -f -
+    --dry-run=client -o yaml |
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$broker_ctx"; else kubectl --context "$broker_ctx" apply -f -; fi
 }
 
 sync_node_drain_token_secret() {
   local ctx="$1"
-  ensure_k8s_hex_secret "$ctx" lots lots-node-drain-token token "$STATE_DIR/secrets/node_drain_token" 32
-  if kubectl --context "$ctx" get namespace agent-sessions >/dev/null 2>&1; then
-    apply_secret_from_files "$ctx" agent-sessions lots-node-drain-token \
+  ensure_k8s_hex_secret "$ctx" lots-cp lots-node-drain-token token "$STATE_DIR/secrets/node_drain_token" 32
+  if kubectl --context "$ctx" get namespace lots-sessions >/dev/null 2>&1; then
+    apply_secret_from_files "$ctx" lots-sessions lots-node-drain-token \
       "token=$STATE_DIR/secrets/node_drain_token"
   fi
-  if kubectl --context "$ctx" get namespace broker-gateway >/dev/null 2>&1; then
+  if kubectl --context "$ctx" get namespace lots-broker-gateway >/dev/null 2>&1; then
     local drain_file="$STATE_DIR/secrets/node_drain_token"
-    apply_secret_from_files "$ctx" broker-gateway lots-node-drain-token \
+    apply_secret_from_files "$ctx" lots-broker-gateway lots-node-drain-token \
       "tok""en=${drain_file}"
   fi
 }
 
 deploy_colocated_node_drain_sentinel() {
   local ctx="$1"
-  if ! kubectl --context "$ctx" get namespace agent-sessions >/dev/null 2>&1; then
+  if ! kubectl --context "$ctx" get namespace lots-sessions >/dev/null 2>&1; then
     return 0
   fi
   sync_node_drain_token_secret "$ctx"
@@ -514,16 +791,16 @@ deploy_colocated_node_drain_sentinel() {
     load_images_env
   fi
   if [[ -n "${LOTS_AGENT_IMAGE:-}" ]]; then
-    log "deploying node-drain-sentinel DaemonSet and agent-sessions RBAC (image=${LOTS_AGENT_IMAGE}) on ${ctx}"
+    log "deploying node-drain-sentinel DaemonSet and lots-sessions RBAC (image=${LOTS_AGENT_IMAGE}) on ${ctx}"
     export LOTS_AGENT_IMAGE
     render "k8s/broker/node-drain-sentinel" LOTS_AGENT_IMAGE |
-      kubectl --context "$ctx" apply -f -
+      if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi
   fi
 }
 
 deploy_session_image_prepull() {
   local ctx="$1"
-  if ! kubectl --context "$ctx" get namespace agent-sessions >/dev/null 2>&1; then
+  if ! kubectl --context "$ctx" get namespace lots-sessions >/dev/null 2>&1; then
     return 0
   fi
   (
@@ -546,16 +823,16 @@ deploy_session_image_prepull() {
       [[ -n "$eff_vols" ]] || eff_vols="$(config_value SESSION_ADDON_IMAGE_VOLUMES)"
     fi
     if [[ -z "$eff_session" ]]; then
-      eff_session="$(kubectl --context "$ctx" -n lots get configmap portal-settings -o jsonpath='{.data.SESSION_IMAGE}' 2>/dev/null || true)"
+      eff_session="$(kubectl --context "$ctx" -n lots-cp get configmap portal-settings -o jsonpath='{.data.SESSION_IMAGE}' 2>/dev/null || true)"
     fi
     if [[ -z "$eff_chrome" ]]; then
-      eff_chrome="$(kubectl --context "$ctx" -n lots get configmap portal-settings -o jsonpath='{.data.SESSION_ADDON_CHROME_IMAGE}' 2>/dev/null || true)"
+      eff_chrome="$(kubectl --context "$ctx" -n lots-cp get configmap portal-settings -o jsonpath='{.data.SESSION_ADDON_CHROME_IMAGE}' 2>/dev/null || true)"
     fi
     if [[ -z "$eff_agents" ]]; then
-      eff_agents="$(kubectl --context "$ctx" -n lots get configmap portal-settings -o jsonpath='{.data.SESSION_ADDON_AGENTS_IMAGE}' 2>/dev/null || true)"
+      eff_agents="$(kubectl --context "$ctx" -n lots-cp get configmap portal-settings -o jsonpath='{.data.SESSION_ADDON_AGENTS_IMAGE}' 2>/dev/null || true)"
     fi
     if [[ -z "$eff_vols" ]]; then
-      eff_vols="$(kubectl --context "$ctx" -n lots get configmap portal-settings -o jsonpath='{.data.SESSION_ADDON_IMAGE_VOLUMES}' 2>/dev/null || true)"
+      eff_vols="$(kubectl --context "$ctx" -n lots-cp get configmap portal-settings -o jsonpath='{.data.SESSION_ADDON_IMAGE_VOLUMES}' 2>/dev/null || true)"
     fi
     if [[ -z "$eff_session" ]]; then
       exit 0
@@ -657,14 +934,16 @@ patches:
     version: v1
     kind: DaemonSet
     name: session-image-prepull
-    namespace: agent-sessions
+    namespace: lots-sessions
   path: patch.json
 EOF
       merged_yaml="$(kubectl kustomize "$tmp_dir")" || exit 1
-      printf '%s\n' "$merged_yaml" | kubectl --context "$ctx" apply -f -
+      printf '%s\n' "$merged_yaml" |
+        if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi
     else
       log "deploying session image prepull DaemonSet (image=${SESSION_IMAGE}) on ${ctx}"
-      printf '%s\n' "$base_yaml" | kubectl --context "$ctx" apply -f -
+      printf '%s\n' "$base_yaml" |
+        if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi
     fi
   )
 }
@@ -740,7 +1019,7 @@ validate_session_image_tag() {
 is_in_cluster_zot_registry() {
   local reg="${1:-}"
   reg="${reg%/}"
-  [[ "$reg" == "zot.lots.svc.cluster.local:5000" || "$reg" == "zot.lots.svc.cluster.local:5000/"* ]]
+  [[ "$reg" == "zot.lots-cp.svc.cluster.local:5000" || "$reg" == "zot.lots-cp.svc.cluster.local:5000/"* ]]
 }
 
 resolve_session_image_registry() {
@@ -1492,7 +1771,7 @@ publish_release_bundle() {
 cmd_build() {
   local skip_session=0 force_session_tag=0 session_tag_given=0
   local no_push=0 skip_login=0 short_sha_override=""
-  local session_tag="${SESSION_IMAGE_TAG:-v9}"
+  local session_tag="${SESSION_IMAGE_TAG:-v10}"
   local publish_channel="" requires_installer_mode="auto" bundle_seq="0" bundle_notes=""
   while (( $# > 0 )); do
     case "$1" in
@@ -1781,18 +2060,21 @@ resolve_svc_endpoint() {
 }
 
 sync_seaweedfs_config() {
+  if declare -F export_control_plane_url >/dev/null; then
+    export_control_plane_url
+  fi
   python3 "$py_seaweedfs" iam-secret "$STATE_DIR/brokers" "$STATE_DIR/secrets" |
     kubectl --context "$CP_CONTEXT" apply -f -
 }
 
 wait_seaweedfs_ready() {
-  kubectl --context "$CP_CONTEXT" -n lots rollout status statefulset/seaweedfs --timeout=180s
-  kubectl --context "$CP_CONTEXT" -n lots wait --for=condition=Ready pod/seaweedfs-0 --timeout=180s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status statefulset/seaweedfs --timeout=180s
+  kubectl --context "$CP_CONTEXT" -n lots-cp wait --for=condition=Ready pod/seaweedfs-0 --timeout=180s
 }
 
 create_seaweedfs_bucket() {
   local bucket="$1"
-  kubectl --context "$CP_CONTEXT" -n lots exec seaweedfs-0 -- \
+  kubectl --context "$CP_CONTEXT" -n lots-cp exec seaweedfs-0 -- \
     sh -c "printf 's3.bucket.create -name %s\n' '${bucket}' | weed shell -master=127.0.0.1:9333" >/dev/null 2>&1 || true
 }
 
@@ -1854,8 +2136,8 @@ enroll_broker_allowlist() {
     die "invalid ECDSA P-256 public JWK for broker ${bid}"
   [[ "$canonical_jwk" != *'$'* && "$canonical_jwk" != *"'"* && "$canonical_jwk" != *$'\n'* ]] ||
     die "canonical public JWK for broker ${bid} contains disallowed characters"
-  if kubectl --context "$CP_CONTEXT" -n lots get statefulset portal-postgres >/dev/null 2>&1; then
-    kubectl --context "$CP_CONTEXT" -n lots exec -i statefulset/portal-postgres -- \
+  if kubectl --context "$CP_CONTEXT" -n lots-cp get statefulset portal-postgres >/dev/null 2>&1; then
+    kubectl --context "$CP_CONTEXT" -n lots-cp exec -i statefulset/portal-postgres -- \
       psql -U portal_app -d portal -v ON_ERROR_STOP=1 -v bid="$bid" <<SQL >/dev/null
 INSERT INTO broker_allowlist (broker_id, public_jwk_json, label, enabled)
 VALUES (:'bid', \$jwk\$${canonical_jwk}\$jwk\$::jsonb, :'bid', true)
@@ -1884,10 +2166,10 @@ provision_broker_db() {
   local bid="$1"
   sanitize_broker_db_id "$bid" >/dev/null
   [[ -n "$CP_CONTEXT" ]] || die "set CP_CONTEXT (control-plane kubectl context) to provision broker DB for ${bid}"
-  kubectl --context "$CP_CONTEXT" -n lots get deploy/portal >/dev/null 2>&1 ||
-    die "deploy/portal is not installed in ${CP_CONTEXT} (namespace lots); install the control plane before provisioning broker ${bid} databases"
+  kubectl --context "$CP_CONTEXT" -n lots-cp get deploy/portal >/dev/null 2>&1 ||
+    die "deploy/portal is not installed in ${CP_CONTEXT} (namespace lots-cp); install the control plane before provisioning broker ${bid} databases"
   log "provisioning central PostgreSQL databases for broker ${bid} (${CP_CONTEXT})"
-  kubectl --context "$CP_CONTEXT" -n lots exec deploy/portal -- \
+  kubectl --context "$CP_CONTEXT" -n lots-cp exec deploy/portal -- \
     /portal -mode=provision-broker-db -broker-id="$bid"
 }
 
@@ -1895,12 +2177,12 @@ drop_broker_db() {
   local bid="$1"
   sanitize_broker_db_id "$bid" >/dev/null
   [[ -n "$CP_CONTEXT" ]] || die "set CP_CONTEXT (control-plane kubectl context) to drop broker DB for ${bid}"
-  if ! kubectl --context "$CP_CONTEXT" -n lots get deploy/portal >/dev/null 2>&1; then
+  if ! kubectl --context "$CP_CONTEXT" -n lots-cp get deploy/portal >/dev/null 2>&1; then
     warn "deploy/portal not found in ${CP_CONTEXT}; skipping drop-broker-db for ${bid}"
     return 0
   fi
   log "dropping central PostgreSQL databases for broker ${bid} (${CP_CONTEXT})"
-  kubectl --context "$CP_CONTEXT" -n lots exec deploy/portal -- \
+  kubectl --context "$CP_CONTEXT" -n lots-cp exec deploy/portal -- \
     /portal -mode=drop-broker-db -broker-id="$bid"
 }
 
@@ -1908,7 +2190,7 @@ stage_cp_microvm_assets() {
   if [[ "${SKIP_MICROVM_STAGE:-0}" == "1" ]]; then
     return 0
   fi
-  kubectl --context "$CP_CONTEXT" -n lots get statefulset seaweedfs >/dev/null 2>&1 || return 0
+  kubectl --context "$CP_CONTEXT" -n lots-cp get statefulset seaweedfs >/dev/null 2>&1 || return 0
   create_seaweedfs_bucket "microvm-assets"
   local assets_newly_created=0
   if [[ ! -s "$STATE_DIR/secrets/s3_assets_access_key" || ! -s "$STATE_DIR/secrets/s3_assets_secret_key" ]]; then
@@ -1918,7 +2200,7 @@ stage_cp_microvm_assets() {
   ensure_secret_file "$STATE_DIR/secrets/s3_assets_secret_key" 24
   if (( assets_newly_created )); then
     sync_seaweedfs_config
-    kubectl --context "$CP_CONTEXT" -n lots rollout restart statefulset/seaweedfs
+    kubectl --context "$CP_CONTEXT" -n lots-cp rollout restart statefulset/seaweedfs
   fi
   wait_seaweedfs_ready
   local sub_src tmpl arch_csv
@@ -1931,7 +2213,7 @@ stage_cp_microvm_assets() {
     ensure_microvm_assets_local "$sub_src" "$a"
   done
   log "staging verified microVM assets (${arch_csv}) to SeaweedFS s3://microvm-assets/ on ${CP_CONTEXT}"
-  python3 "$py_seaweedfs" stage-microvm "$CP_CONTEXT" "https://seaweedfs-s3.lots.svc.cluster.local:8333" \
+  python3 "$py_seaweedfs" stage-microvm "$CP_CONTEXT" "https://seaweedfs-s3.lots-cp.svc.cluster.local:8333" \
     "$STATE_DIR/secrets/s3_assets_access_key" \
     "$STATE_DIR/secrets/s3_assets_secret_key" \
     "$sub_src" "$tmpl" "$arch_csv" >/dev/null
@@ -1950,7 +2232,7 @@ cmd_enroll_broker() {
   jwk_json="$(printf '%s' "$jwk_json" | python3 "$brokers_helper" validate-jwk)" ||
     die "invalid ECDSA P-256 public JWK for broker ${bid}"
   ensure_state_dir
-  if kubectl --context "$CP_CONTEXT" -n lots get statefulset seaweedfs >/dev/null 2>&1; then
+  if kubectl --context "$CP_CONTEXT" -n lots-cp get statefulset seaweedfs >/dev/null 2>&1; then
     create_seaweedfs_bucket "snapshots-${bid}"
     create_seaweedfs_bucket "microvm-assets"
     if declare -F stage_cp_microvm_assets >/dev/null; then
@@ -2185,6 +2467,9 @@ resolve_and_validate_ingress_config() {
 apply_ingress_secrets_and_config() {
   local domain="$1" client_id="$2" client_secret="$3" issuer_url="${4:-${OIDC_ISSUER_URL:-}}"
   issuer_url="${issuer_url:-https://accounts.google.com}"
+  if [[ -n "$domain" ]] && declare -F export_control_plane_url >/dev/null; then
+    export_control_plane_url "$domain"
+  fi
   ensure_oauth_cookie_secret "$STATE_DIR/secrets/oauth_cookie_secret"
 
   printf '%s\0%s\0' "$client_id" "$client_secret" |
@@ -2266,7 +2551,7 @@ ensure_caddy_cloudflare_secret() {
     trap 'rm -rf "$tmp_dir" 2>/dev/null || true; exit 130' INT
     trap 'rm -rf "$tmp_dir" 2>/dev/null || true; exit 143' TERM
     printf '%s' "$cf_val" >"$tmp_dir/${cf_field}"
-    apply_secret_from_files "$CP_CONTEXT" lots caddy-cloudflare-dns "${cf_field}=$tmp_dir/${cf_field}"
+    apply_secret_from_files "$CP_CONTEXT" lots-cp caddy-cloudflare-dns "${cf_field}=$tmp_dir/${cf_field}"
   ) || die "failed to apply Secret/caddy-cloudflare-dns on ${CP_CONTEXT}"
 }
 
@@ -2294,12 +2579,14 @@ ensure_broker_ca_resources() {
     ) || die "generating control-plane Broker CA failed"
   fi
   chmod 600 "$key"
-  kubectl --context "$ctx" -n lots create configmap broker-ca \
+  kubectl --context "$ctx" -n lots-cp create configmap broker-ca \
     --from-file="ca.crt=$crt" \
-    --dry-run=client -o yaml | kubectl --context "$ctx" apply -f -
-  kubectl --context "$ctx" -n lots create secret generic broker-ca-key \
+    --dry-run=client -o yaml |
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi
+  kubectl --context "$ctx" -n lots-cp create secret generic broker-ca-key \
     --from-file="ca.crt=$crt" --from-file="ca.key=$key" \
-    --dry-run=client -o yaml | kubectl --context "$ctx" apply -f -
+    --dry-run=client -o yaml |
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi
 }
 
 ensure_seaweedfs_broker_tls() {
@@ -2309,7 +2596,7 @@ ensure_seaweedfs_broker_tls() {
   if [[ ! -s "$ca_crt" || ! -s "$ca_key" ]]; then
     ensure_broker_ca_resources "$ctx"
   fi
-  local san="DNS:seaweedfs-broker-s3.lots.svc.cluster.local,DNS:seaweedfs-broker-s3.lots.svc"
+  local san="DNS:seaweedfs-broker-s3.lots-cp.svc.cluster.local,DNS:seaweedfs-broker-s3.lots-cp.svc"
   if [[ -n "$broker_domain" ]]; then
     [[ "$broker_domain" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ && "$broker_domain" != *..* ]] ||
       die "invalid broker_domain for seaweedfs-broker-tls SAN: ${broker_domain}"
@@ -2328,9 +2615,9 @@ ensure_seaweedfs_broker_tls() {
     trap 'rm -rf "$tmp_dir" 2>/dev/null || true' EXIT
     trap 'rm -rf "$tmp_dir" 2>/dev/null || true; exit 130' INT
     trap 'rm -rf "$tmp_dir" 2>/dev/null || true; exit 143' TERM
-    existing_crt_b64="$(kubectl --context "$ctx" -n lots get secret seaweedfs-broker-tls \
+    existing_crt_b64="$(kubectl --context "$ctx" -n lots-cp get secret seaweedfs-broker-tls \
       -o jsonpath='{.data.tls\.crt}' 2>/dev/null || true)"
-    existing_key_b64="$(kubectl --context "$ctx" -n lots get secret seaweedfs-broker-tls \
+    existing_key_b64="$(kubectl --context "$ctx" -n lots-cp get secret seaweedfs-broker-tls \
       -o jsonpath='{.data.tls\.key}' 2>/dev/null || true)"
     if [[ -n "$existing_crt_b64" && -n "$existing_key_b64" ]]; then
       if printf '%s' "$existing_crt_b64" | tr -d '[:space:]' | openssl base64 -d -A >"${tmp_dir}/existing.crt" 2>/dev/null &&
@@ -2349,7 +2636,7 @@ ensure_seaweedfs_broker_tls() {
     fi
     err_file="${tmp_dir}/openssl.err"
     if ! openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-      -subj "/CN=seaweedfs-broker-s3.lots.svc.cluster.local" \
+      -subj "/CN=seaweedfs-broker-s3.lots-cp.svc.cluster.local" \
       -keyout "${tmp_dir}/tls.key" -out "${tmp_dir}/tls.csr" 2>"$err_file"; then
       cat "$err_file" >&2
       exit 1
@@ -2363,20 +2650,25 @@ ensure_seaweedfs_broker_tls() {
       cat "$err_file" >&2
       exit 1
     fi
-    kubectl --context "$ctx" -n lots create secret tls seaweedfs-broker-tls \
+    kubectl --context "$ctx" -n lots-cp create secret tls seaweedfs-broker-tls \
       --cert="${tmp_dir}/tls.crt" --key="${tmp_dir}/tls.key" \
-      --dry-run=client -o yaml | kubectl --context "$ctx" apply -f -
+      --dry-run=client -o yaml |
+      if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi
   ) || die "signing Secret/seaweedfs-broker-tls on ${ctx} failed"
 }
 
 ensure_cp_pki_ca() {
   local ctx="${1:-$CP_CONTEXT}"
-  kubectl --context "$ctx" apply -f "$ROOT/k8s/control-plane/namespace.yaml"
-  if kubectl --context "$ctx" -n lots get secret lots-cp-pki-ca >/dev/null 2>&1; then
-    log "preserving existing Secret/lots-cp-pki-ca in namespace lots (${ctx})"
+  if declare -F apply_k8s_annotated >/dev/null; then
+    apply_k8s_annotated "$ctx" <"$ROOT/k8s/control-plane/namespace.yaml"
+  else
+    kubectl --context "$ctx" apply -f "$ROOT/k8s/control-plane/namespace.yaml"
+  fi
+  if kubectl --context "$ctx" -n lots-cp get secret lots-cp-pki-ca >/dev/null 2>&1; then
+    log "preserving existing Secret/lots-cp-pki-ca in namespace lots-cp (${ctx})"
     return 0
   fi
-  log "generating Control Plane PKI root CA (Secret/lots-cp-pki-ca) in namespace lots (${ctx})"
+  log "generating Control Plane PKI root CA (Secret/lots-cp-pki-ca) in namespace lots-cp (${ctx})"
   (
     umask 077
     local tmp_dir="" err_file=""
@@ -2390,14 +2682,17 @@ ensure_cp_pki_ca() {
       -days 3650 -subj "/CN=lots-cp-pki-ca" \
       -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
       -addext "keyUsage=critical,keyCertSign,cRLSign" \
-      -addext "nameConstraints=critical,permitted;DNS:.lots.svc,permitted;DNS:.lots.svc.cluster.local,permitted;URI:cp.lots.local" \
+      -addext "nameConstraints=critical,permitted;DNS:.lots-cp.svc,permitted;DNS:.lots-cp.svc.cluster.local,permitted;URI:cp.lots.local" \
       -keyout "${tmp_dir}/ca.key" -out "${tmp_dir}/ca.crt" 2>"$err_file"; then
       cat "$err_file" >&2
       exit 1
     fi
-    kubectl --context "$ctx" -n lots create secret generic lots-cp-pki-ca \
+    kubectl --context "$ctx" -n lots-cp create secret generic lots-cp-pki-ca \
       --from-file="ca.crt=${tmp_dir}/ca.crt" \
-      --from-file="ca.key=${tmp_dir}/ca.key" >/dev/null
+      --from-file="ca.key=${tmp_dir}/ca.key" \
+      --dry-run=client -o yaml |
+      if declare -F annotate_k8s_stdin >/dev/null; then annotate_k8s_stdin; else cat; fi |
+      kubectl --context "$ctx" create -f - >/dev/null
   ) || die "generating Control Plane PKI root CA (Secret/lots-cp-pki-ca) failed"
 }
 
@@ -2410,9 +2705,9 @@ install_cp_podcert_signer() {
   export PORTAL_IMAGE
   log "applying lots-podcert-signer (${ctx})"
   render "k8s/control-plane/podcert-signer" PORTAL_IMAGE |
-    kubectl --context "$ctx" apply -f -
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi
   log "waiting for lots-podcert-signer (${ctx})"
-  kubectl --context "$ctx" -n lots rollout status deployment/lots-podcert-signer --timeout=120s
+  kubectl --context "$ctx" -n lots-cp rollout status deployment/lots-podcert-signer --timeout=120s
   local ctb_name="cp.podcert.lots.dev:identity:live"
   local ctb_pem="" pem_dash="-----"
   local pem_begin="${pem_dash}BEGIN CERTIFICATE${pem_dash}"
@@ -2451,10 +2746,10 @@ deploy_control_plane_ingress() {
     fi
   fi
   ensure_broker_ca_resources "$CP_CONTEXT"
-  kubectl --context "$CP_CONTEXT" -n lots delete secret caddy-broker-tls --ignore-not-found >/dev/null
-  if kubectl --context "$CP_CONTEXT" -n lots get svc portal >/dev/null 2>&1; then
+  kubectl --context "$CP_CONTEXT" -n lots-cp delete secret caddy-broker-tls --ignore-not-found >/dev/null
+  if kubectl --context "$CP_CONTEXT" -n lots-cp get svc portal >/dev/null 2>&1; then
     log "restricting svc/portal to ClusterIP so portal is reachable only via Caddy + oauth2-proxy"
-    kubectl --context "$CP_CONTEXT" -n lots patch svc portal \
+    kubectl --context "$CP_CONTEXT" -n lots-cp patch svc portal \
       --type merge --patch-file "$cp_patches/portal-clusterip.yaml"
   fi
 
@@ -2477,36 +2772,41 @@ deploy_control_plane_ingress() {
 
   log "applying ${ingress_overlay} (Caddy auto-HTTPS for ${domain}, broker mTLS ${resolved_broker_domain})"
   PORTAL_DOMAIN="$domain"
+  if declare -F export_control_plane_url >/dev/null; then
+    export_control_plane_url "$domain"
+  fi
   local APP_DOMAIN="$resolved_app_domain"
   local BROKER_DOMAIN="$resolved_broker_domain"
   local CADDY_WILDCARD_TLS=""
   CADDY_WILDCARD_TLS="$(build_caddy_wildcard_tls)"
   export CADDY_IMAGE OAUTH2_PROXY_IMAGE PORTAL_DOMAIN APP_DOMAIN BROKER_DOMAIN CADDY_WILDCARD_TLS
   render "$ingress_overlay" CADDY_IMAGE OAUTH2_PROXY_IMAGE PORTAL_DOMAIN APP_DOMAIN BROKER_DOMAIN CADDY_WILDCARD_TLS |
-    kubectl --context "$CP_CONTEXT" apply -f -
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
 
   if [[ -n "$ingress_external_ip" ]]; then
     log "binding svc/caddy to externalIP ${ingress_external_ip} (ports 80/443) on ${CP_CONTEXT} (caddy-0 pinned to lots.dev/ingress=true via overlay)"
-    patch_from_template "$CP_CONTEXT" lots svc/caddy merge \
+    patch_from_template "$CP_CONTEXT" lots-cp svc/caddy merge \
       "$cp_patches/caddy-vm-externalip.yaml.tmpl" \
       "NODE_IP=${ingress_external_ip}"
   fi
 
-  kubectl --context "$CP_CONTEXT" -n lots rollout restart deployment/oauth2-proxy statefulset/caddy >/dev/null
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout restart deployment/oauth2-proxy statefulset/caddy >/dev/null
   log "waiting for oauth2-proxy and Caddy ingress"
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/oauth2-proxy --timeout=180s
-  kubectl --context "$CP_CONTEXT" -n lots rollout status statefulset/caddy --timeout=180s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/oauth2-proxy --timeout=180s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status statefulset/caddy --timeout=180s
 }
 
 ensure_gcp_adc_secret() {
+  local ns="${1:-lots-cp}"
   if [[ -L "$GCP_CREDENTIALS_FILE" || ! -f "$GCP_CREDENTIALS_FILE" || ! -r "$GCP_CREDENTIALS_FILE" || ! -s "$GCP_CREDENTIALS_FILE" ]]; then
     local safe_path=""
     safe_path="$(printf '%s' "$GCP_CREDENTIALS_FILE" | LC_ALL=C tr -cd '\040-\176' | cut -c1-128)"
     die "GCP_CREDENTIALS_FILE must be a non-empty readable regular file (not a symlink): ${safe_path}"
   fi
-  kubectl --context "$CP_CONTEXT" -n lots create secret generic model-gateway-gcp-adc \
+  kubectl --context "$CP_CONTEXT" -n "$ns" create secret generic model-gateway-gcp-adc \
     --from-file="adc.json=${GCP_CREDENTIALS_FILE}" \
-    --dry-run=client -o yaml | kubectl --context "$CP_CONTEXT" apply -f -
+    --dry-run=client -o yaml |
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
 }
 
 patch_model_gateway_otlp() {
@@ -2514,7 +2814,7 @@ patch_model_gateway_otlp() {
   [[ "$otlp_endpoint" =~ ^https?://[A-Za-z0-9._:@/-]+$ ]] ||
     die "OTLP_UPSTREAM_ENDPOINT must be a clean http(s) URL: ${otlp_endpoint}"
   log "enabling dual-sink telemetry on model-gateway (in-memory + OTLP -> ${otlp_endpoint})"
-  patch_from_template "$CP_CONTEXT" lots deployment/model-gateway strategic \
+  patch_from_template "$CP_CONTEXT" lots-cp deployment/model-gateway strategic \
     "$cp_patches/model-gateway-otlp.yaml.tmpl" \
     "MODEL_GATEWAY_OTLP_ENDPOINT=${otlp_endpoint}"
 }
@@ -2524,7 +2824,7 @@ patch_broker_gateway_otlp() {
   [[ "$otlp_endpoint" =~ ^https?://[A-Za-z0-9._:/-]+$ ]] ||
     die "BROKER_GATEWAY_OTLP_ENDPOINT must be a clean http(s) URL: ${otlp_endpoint}"
   log "enabling OTLP trace export on broker-gateway (${ctx} -> ${otlp_endpoint})"
-  patch_from_template "$ctx" broker-gateway deployment/broker-gateway strategic \
+  patch_from_template "$ctx" lots-broker-gateway deployment/broker-gateway strategic \
     "$cp_patches/broker-gateway-otlp.yaml.tmpl" \
     "BROKER_GATEWAY_OTLP_ENDPOINT=${otlp_endpoint}"
 }
@@ -2532,8 +2832,8 @@ patch_broker_gateway_otlp() {
 maybe_patch_broker_gateway_otlp() {
   local colocated="$1"
   if (( colocated )) &&
-    kubectl --context "$CP_CONTEXT" -n lots get svc otel-collector >/dev/null 2>&1; then
-    patch_broker_gateway_otlp "$BROKER_CONTEXT" "http://otel-collector.lots.svc.cluster.local:4318"
+    kubectl --context "$CP_CONTEXT" -n otel-system get svc otel-collector >/dev/null 2>&1; then
+    patch_broker_gateway_otlp "$BROKER_CONTEXT" "http://otel-collector.otel-system.svc.cluster.local:4318"
   elif (( ! colocated )) &&
     kubectl --context "$BROKER_CONTEXT" -n otel-system get svc opentelemetry-collector >/dev/null 2>&1; then
     patch_broker_gateway_otlp "$BROKER_CONTEXT" "http://opentelemetry-collector.otel-system.svc.cluster.local:4318"
@@ -2541,8 +2841,8 @@ maybe_patch_broker_gateway_otlp() {
 }
 
 update_portal_gateway_urls() {
-  local gw_url="http://model-gateway.lots.svc.cluster.local"
-  patch_from_template "$CP_CONTEXT" lots configmap/portal-settings merge \
+  local gw_url="http://model-gateway.lots-cp.svc.cluster.local"
+  patch_from_template "$CP_CONTEXT" lots-cp configmap/portal-settings merge \
     "$cp_patches/portal-settings-gateway.yaml.tmpl" \
     "MODEL_GATEWAY_URL=${gw_url}" \
     "SESSION_OTEL_ENDPOINT=${gw_url}/otlp"
@@ -2551,12 +2851,12 @@ update_portal_gateway_urls() {
 ensure_seaweedfs_tuning_configmap() {
   local ctx="${1:-$CP_CONTEXT}"
   [[ -n "$ctx" ]] || die "set CP_CONTEXT"
-  if kubectl --context "$ctx" -n lots get configmap seaweedfs-tuning >/dev/null 2>&1; then
-    log "preserving existing ConfigMap/seaweedfs-tuning in namespace lots (${ctx})"
+  if kubectl --context "$ctx" -n lots-cp get configmap seaweedfs-tuning >/dev/null 2>&1; then
+    log "preserving existing ConfigMap/seaweedfs-tuning in namespace lots-cp (${ctx})"
     return 0
   fi
-  log "creating default ConfigMap/seaweedfs-tuning in namespace lots (${ctx})"
-  kubectl --context "$ctx" -n lots create configmap seaweedfs-tuning \
+  log "creating default ConfigMap/seaweedfs-tuning in namespace lots-cp (${ctx})"
+  kubectl --context "$ctx" -n lots-cp create configmap seaweedfs-tuning \
     --from-literal=s3.cacheCapacityMB=1024 \
     --from-literal=s3.readerCacheSizeMB=512 \
     --from-literal=s3.idleTimeout=120 \
@@ -2564,7 +2864,10 @@ ensure_seaweedfs_tuning_configmap() {
     --from-literal=volume.index=memory \
     --from-literal=volume.hasSlowRead=true \
     --from-literal=volume.readBufferSizeMB=4 \
-    --from-literal=volume.dat.readMode=buffered >/dev/null
+    --from-literal=volume.dat.readMode=buffered \
+    --dry-run=client -o yaml |
+    if declare -F annotate_k8s_stdin >/dev/null; then annotate_k8s_stdin; else cat; fi |
+    kubectl --context "$ctx" create -f - >/dev/null
 }
 
 cmd_install_seaweedfs() {
@@ -2595,11 +2898,15 @@ cmd_install_seaweedfs() {
   ensure_base64_secret_file "$STATE_DIR/secrets/s3_broker_sts_signing_key" 32
 
   log "installing SeaweedFS S3 in control plane (${CP_CONTEXT})"
-  kubectl --context "$CP_CONTEXT" apply -f "$ROOT/k8s/control-plane/namespace.yaml"
+  if declare -F apply_k8s_annotated >/dev/null; then
+    apply_k8s_annotated "$CP_CONTEXT" <"$ROOT/k8s/control-plane/namespace.yaml"
+  else
+    kubectl --context "$CP_CONTEXT" apply -f "$ROOT/k8s/control-plane/namespace.yaml"
+  fi
   ensure_broker_ca_resources "$CP_CONTEXT"
   ensure_seaweedfs_broker_tls "$CP_CONTEXT" "$broker_domain" "$ingress_external_ip"
   ensure_seaweedfs_tuning_configmap "$CP_CONTEXT"
-  apply_secret_from_files "$CP_CONTEXT" lots seaweedfs-portal-creds \
+  apply_secret_from_files "$CP_CONTEXT" lots-cp seaweedfs-portal-creds \
     "access_key=$STATE_DIR/secrets/s3_portal_access_key" \
     "secret_key=$STATE_DIR/secrets/s3_portal_secret_key"
   sync_seaweedfs_config
@@ -2614,10 +2921,10 @@ cmd_install_seaweedfs() {
   SEAWEEDFS_STORAGE_SIZE="$(config_value SEAWEEDFS_STORAGE_SIZE)"
   SEAWEEDFS_STORAGE_SIZE="${SEAWEEDFS_STORAGE_SIZE:-100Gi}"
   render "$seaweedfs_overlay" SEAWEEDFS_IMAGE SEAWEEDFS_STORAGE_SIZE |
-    kubectl --context "$CP_CONTEXT" apply -f -
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
   if [[ -n "$ingress_external_ip" ]]; then
     log "binding svc/seaweedfs-broker-s3 to externalIP ${ingress_external_ip} (port 9443) on ${CP_CONTEXT} (seaweedfs-0 pinned to lots.dev/ingress=true via overlay)"
-    patch_from_template "$CP_CONTEXT" lots svc/seaweedfs-broker-s3 merge \
+    patch_from_template "$CP_CONTEXT" lots-cp svc/seaweedfs-broker-s3 merge \
       "$cp_patches/caddy-vm-externalip.yaml.tmpl" \
       "NODE_IP=${ingress_external_ip}"
   fi
@@ -2632,13 +2939,13 @@ cmd_uninstall_seaweedfs() {
   need_cmd kubectl
   [[ -n "$CP_CONTEXT" ]] || die "set CP_CONTEXT"
   log "removing SeaweedFS S3 from ${CP_CONTEXT}"
-  kubectl --context "$CP_CONTEXT" -n lots delete \
+  kubectl --context "$CP_CONTEXT" -n lots-cp delete \
     statefulset/seaweedfs svc/seaweedfs-s3 svc/seaweedfs-broker-s3 \
     serviceaccount/seaweedfs configmap/seaweedfs-tuning \
     secret/seaweedfs-s3-config secret/seaweedfs-portal-creds \
     secret/seaweedfs-broker-tls secret/seaweedfs-broker-iam \
     --ignore-not-found
-  kubectl --context "$CP_CONTEXT" -n lots delete pvc -l app.kubernetes.io/name=seaweedfs --ignore-not-found
+  kubectl --context "$CP_CONTEXT" -n lots-cp delete pvc -l app.kubernetes.io/name=seaweedfs --ignore-not-found
 }
 
 ensure_model_gateway_pg_role() {
@@ -2650,14 +2957,14 @@ ensure_model_gateway_pg_role() {
   # Wait for kubelet to project mg_app_password from secret/portal-postgres-auth
   # so PostgreSQL reads it via pg_read_file instead of inline SQL literals.
   deadline=$((SECONDS + 90))
-  until kubectl --context "$CP_CONTEXT" -n lots exec statefulset/portal-postgres -- \
+  until kubectl --context "$CP_CONTEXT" -n lots-cp exec statefulset/portal-postgres -- \
     test -s /var/run/secrets/portal-postgres-auth/mg_app_password >/dev/null 2>&1; do
     if (( SECONDS >= deadline )); then
       die "timed out waiting for /var/run/secrets/portal-postgres-auth/mg_app_password in statefulset/portal-postgres"
     fi
     sleep 2
   done
-  kubectl --context "$CP_CONTEXT" -n lots exec -i statefulset/portal-postgres -- \
+  kubectl --context "$CP_CONTEXT" -n lots-cp exec -i statefulset/portal-postgres -- \
     psql -v ON_ERROR_STOP=1 --username postgres --dbname portal <<'SQL'
 DO $$
 DECLARE
@@ -2707,7 +3014,7 @@ ensure_portal_db_admin_role() {
   # PostgreSQL reads it via pg_read_file instead of inline SQL literals.
   deadline=$((SECONDS + 90))
   while true; do
-    got_sha="$(kubectl --context "$CP_CONTEXT" -n lots exec statefulset/portal-postgres -- \
+    got_sha="$(kubectl --context "$CP_CONTEXT" -n lots-cp exec statefulset/portal-postgres -- \
       sha256sum /var/run/secrets/portal-postgres-auth/db_admin_password 2>/dev/null || true)"
     if [[ "${got_sha%% *}" == "$want_sha" ]]; then
       break
@@ -2717,7 +3024,7 @@ ensure_portal_db_admin_role() {
     fi
     sleep 2
   done
-  kubectl --context "$CP_CONTEXT" -n lots exec -i statefulset/portal-postgres -- \
+  kubectl --context "$CP_CONTEXT" -n lots-cp exec -i statefulset/portal-postgres -- \
     psql -v ON_ERROR_STOP=1 --username postgres --dbname postgres <<'SQL'
 DO $$
 DECLARE
@@ -2773,7 +3080,7 @@ ensure_portal_postgres_pvc_size() {
     trap 'rm -f "$err_file"' EXIT
     trap 'rm -f "$err_file"; exit 130' INT
     trap 'rm -f "$err_file"; exit 143' TERM
-    if ! cur="$(kubectl --context "$CP_CONTEXT" -n lots get statefulset portal-postgres \
+    if ! cur="$(kubectl --context "$CP_CONTEXT" -n lots-cp get statefulset portal-postgres \
       -o jsonpath='{.spec.volumeClaimTemplates[0].spec.resources.requests.storage}' 2>"$err_file")"; then
       err_msg="$(<"$err_file")"
       if [[ "$err_msg" == *'statefulsets.apps "portal-postgres" not found'* ||
@@ -2793,7 +3100,7 @@ ensure_portal_postgres_pvc_size() {
     fi
     local pvc="data-portal-postgres-0" sc="" allow_exp="" pvc_cur="" pvc_bytes=""
     : >"$err_file"
-    if ! sc="$(kubectl --context "$CP_CONTEXT" -n lots get pvc "$pvc" -o jsonpath='{.spec.storageClassName}' 2>"$err_file")"; then
+    if ! sc="$(kubectl --context "$CP_CONTEXT" -n lots-cp get pvc "$pvc" -o jsonpath='{.spec.storageClassName}' 2>"$err_file")"; then
       err_msg="$(<"$err_file")"
       if [[ "$err_msg" == *"NotFound"* || "$err_msg" == *"not found"* ]]; then
         die "pvc/${pvc} not found on ${CP_CONTEXT} while expanding statefulset/portal-postgres from ${cur} to ${desired}; leaving StatefulSet untouched: ${err_msg}"
@@ -2811,7 +3118,7 @@ ensure_portal_postgres_pvc_size() {
       die "cannot expand pvc/${pvc} on ${CP_CONTEXT} from ${cur} to ${desired}: StorageClass '${sc:-<unknown>}' does not set allowVolumeExpansion=true (PVC and statefulset/portal-postgres left untouched; back up PostgreSQL and migrate to a ${desired} PVC or enable expansion on a supporting StorageClass, then re-run)"
     fi
     : >"$err_file"
-    if ! pvc_cur="$(kubectl --context "$CP_CONTEXT" -n lots get pvc "$pvc" -o jsonpath='{.spec.resources.requests.storage}' 2>"$err_file")"; then
+    if ! pvc_cur="$(kubectl --context "$CP_CONTEXT" -n lots-cp get pvc "$pvc" -o jsonpath='{.spec.resources.requests.storage}' 2>"$err_file")"; then
       err_msg="$(<"$err_file")"
       if [[ "$err_msg" == *"NotFound"* || "$err_msg" == *"not found"* ]]; then
         die "pvc/${pvc} not found on ${CP_CONTEXT} while reading storage request; leaving StatefulSet untouched: ${err_msg}"
@@ -2836,11 +3143,11 @@ ensure_portal_postgres_pvc_size() {
     fi
     if (( pvc_bytes < want_bytes )); then
       log "expanding pvc/${pvc} from ${pvc_cur} to ${desired} on ${CP_CONTEXT} (StorageClass=${sc})"
-      kubectl --context "$CP_CONTEXT" -n lots patch pvc "$pvc" --type merge \
+      kubectl --context "$CP_CONTEXT" -n lots-cp patch pvc "$pvc" --type merge \
         --patch "{\"spec\":{\"resources\":{\"requests\":{\"storage\":\"${desired}\"}}}}"
     fi
     log "orphan-deleting statefulset/portal-postgres on ${CP_CONTEXT} to update immutable volumeClaimTemplates (${cur} -> ${desired}); pod and PVC are preserved"
-    kubectl --context "$CP_CONTEXT" -n lots delete statefulset portal-postgres --cascade=orphan
+    kubectl --context "$CP_CONTEXT" -n lots-cp delete statefulset portal-postgres --cascade=orphan
   )
 }
 
@@ -2870,13 +3177,13 @@ install_portal_postgres() {
   [[ "$db_admin_pw" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid characters in portal_pg_db_admin_pw"
   (
     umask 077
-    printf 'postgres://%s@portal-postgres.lots.svc.cluster.local:5432/portal?sslmode=verify-full&sslrootcert=/etc/lots-cp-ca/trust-bundle.pem' \
+    printf 'postgres://%s@portal-postgres.lots-cp.svc.cluster.local:5432/portal?sslmode=verify-full&sslrootcert=/etc/lots-cp-ca/trust-bundle.pem' \
       "portal_migrate:${migrate_pw}" >"$STATE_DIR/secrets/portal_pg_migrate_url"
-    printf 'postgres://%s@portal-postgres.lots.svc.cluster.local:5432/portal?sslmode=verify-full&sslrootcert=/etc/lots-cp-ca/trust-bundle.pem' \
+    printf 'postgres://%s@portal-postgres.lots-cp.svc.cluster.local:5432/portal?sslmode=verify-full&sslrootcert=/etc/lots-cp-ca/trust-bundle.pem' \
       "portal_app:${app_pw}" >"$STATE_DIR/secrets/portal_pg_app_url"
-    printf 'postgres://%s@portal-postgres.lots.svc.cluster.local:5432/postgres?sslmode=verify-full&sslrootcert=/etc/lots-cp-ca/trust-bundle.pem' \
+    printf 'postgres://%s@portal-postgres.lots-cp.svc.cluster.local:5432/postgres?sslmode=verify-full&sslrootcert=/etc/lots-cp-ca/trust-bundle.pem' \
       "portal_db_admin:${db_admin_pw}" >"$STATE_DIR/secrets/portal_pg_db_admin_url"
-    printf 'postgres://%s@portal-postgres.lots.svc.cluster.local:5432/portal?sslmode=verify-full&sslrootcert=/etc/lots-cp-ca/trust-bundle.pem' \
+    printf 'postgres://%s@portal-postgres.lots-cp.svc.cluster.local:5432/portal?sslmode=verify-full&sslrootcert=/etc/lots-cp-ca/trust-bundle.pem' \
       "model_gateway_app:${mg_app_pw}" >"$STATE_DIR/secrets/model_gateway_pg_app_url"
   )
   chmod 600 \
@@ -2886,30 +3193,30 @@ install_portal_postgres() {
     "$STATE_DIR/secrets/portal_pg_db_admin_pw" \
     "$STATE_DIR/secrets/model_gateway_pg_app_url"
 
-  apply_secret_from_files "$CP_CONTEXT" lots portal-postgres-auth \
+  apply_secret_from_files "$CP_CONTEXT" lots-cp portal-postgres-auth \
     "superuser_password=$STATE_DIR/secrets/portal_pg_superuser_pw" \
     "migrate_password=$STATE_DIR/secrets/portal_pg_migrate_pw" \
     "app_password=$STATE_DIR/secrets/portal_pg_app_pw" \
     "backup_password=$STATE_DIR/secrets/portal_pg_backup_pw" \
     "${db_admin_key}=$STATE_DIR/secrets/portal_pg_db_admin_pw" \
     "mg_app_password=$STATE_DIR/secrets/model_gateway_pg_app_pw"
-  apply_secret_from_files "$CP_CONTEXT" lots portal-postgres-backup \
+  apply_secret_from_files "$CP_CONTEXT" lots-cp portal-postgres-backup \
     "password=$STATE_DIR/secrets/portal_pg_backup_pw"
-  apply_secret_from_files "$CP_CONTEXT" lots seaweedfs-pg-backup-creds \
+  apply_secret_from_files "$CP_CONTEXT" lots-cp seaweedfs-pg-backup-creds \
     "access_key=$STATE_DIR/secrets/s3_pg_backup_access_key" \
     "secret_key=$STATE_DIR/secrets/s3_pg_backup_secret_key"
-  apply_secret_from_files "$CP_CONTEXT" lots portal-postgres-migrate \
+  apply_secret_from_files "$CP_CONTEXT" lots-cp portal-postgres-migrate \
     "database_url=$STATE_DIR/secrets/portal_pg_migrate_url"
-  apply_secret_from_files "$CP_CONTEXT" lots portal-postgres-app \
+  apply_secret_from_files "$CP_CONTEXT" lots-cp portal-postgres-app \
     "database_url=$STATE_DIR/secrets/portal_pg_app_url"
-  apply_secret_from_files "$CP_CONTEXT" lots portal-postgres-db-admin \
+  apply_secret_from_files "$CP_CONTEXT" lots-cp portal-postgres-db-admin \
     "database_url=$STATE_DIR/secrets/portal_pg_db_admin_url"
-  apply_secret_from_files "$CP_CONTEXT" lots model-gateway-postgres-app \
+  apply_secret_from_files "$CP_CONTEXT" lots-cp model-gateway-postgres-app \
     "database_url=$STATE_DIR/secrets/model_gateway_pg_app_url"
 
-  if kubectl --context "$CP_CONTEXT" -n lots get statefulset seaweedfs >/dev/null 2>&1; then
+  if kubectl --context "$CP_CONTEXT" -n lots-cp get statefulset seaweedfs >/dev/null 2>&1; then
     sync_seaweedfs_config
-    kubectl --context "$CP_CONTEXT" -n lots rollout restart statefulset/seaweedfs >/dev/null
+    kubectl --context "$CP_CONTEXT" -n lots-cp rollout restart statefulset/seaweedfs >/dev/null
     wait_seaweedfs_ready
     create_seaweedfs_bucket "portal-pg-backups"
   fi
@@ -2921,24 +3228,28 @@ install_portal_postgres() {
     trap 'rm -f "$pg_manifest"' EXIT
     trap 'rm -f "$pg_manifest"; exit 130' INT
     trap 'rm -f "$pg_manifest"; exit 143' TERM
-    render "k8s/control-plane/postgres" POSTGRES_IMAGE PORTAL_IMAGE >"$pg_manifest"
+    if declare -F annotate_k8s_stdin >/dev/null; then
+      render "k8s/control-plane/postgres" POSTGRES_IMAGE PORTAL_IMAGE | annotate_k8s_stdin >"$pg_manifest"
+    else
+      render "k8s/control-plane/postgres" POSTGRES_IMAGE PORTAL_IMAGE >"$pg_manifest"
+    fi
     [[ -s "$pg_manifest" ]] || die "rendered k8s/control-plane/postgres manifest is empty"
     ensure_portal_postgres_pvc_size "20Gi" "$pg_manifest"
     log "applying portal-postgres StatefulSet and backup CronJob (${CP_CONTEXT})"
     kubectl --context "$CP_CONTEXT" apply -f "$pg_manifest"
   )
-  kubectl --context "$CP_CONTEXT" -n lots rollout status statefulset/portal-postgres --timeout=180s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status statefulset/portal-postgres --timeout=180s
 
   ensure_model_gateway_pg_role
   ensure_portal_db_admin_role
 
   log "running portal-migrate Job (${CP_CONTEXT})"
-  kubectl --context "$CP_CONTEXT" -n lots delete job/portal-migrate --ignore-not-found >/dev/null
+  kubectl --context "$CP_CONTEXT" -n lots-cp delete job/portal-migrate --ignore-not-found >/dev/null
   # shellcheck disable=SC2016
   envsubst '${PORTAL_IMAGE}' <"$ROOT/k8s/control-plane/postgres/migrate-job.yaml.tmpl" |
-    kubectl --context "$CP_CONTEXT" apply -f -
-  if ! kubectl --context "$CP_CONTEXT" -n lots wait --for=condition=complete job/portal-migrate --timeout=300s; then
-    kubectl --context "$CP_CONTEXT" -n lots logs job/portal-migrate --tail=80 >&2 || true
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
+  if ! kubectl --context "$CP_CONTEXT" -n lots-cp wait --for=condition=complete job/portal-migrate --timeout=300s; then
+    kubectl --context "$CP_CONTEXT" -n lots-cp logs job/portal-migrate --tail=80 >&2 || true
     die "portal-migrate Job failed on ${CP_CONTEXT}"
   fi
   if declare -F seed_platform_update_channel >/dev/null; then
@@ -2957,7 +3268,7 @@ seed_platform_update_channel() {
     return 0
   fi
   log "seeding untouched platform_update_state.channel='${ch}' on ${ctx}"
-  kubectl --context "$ctx" -n lots exec statefulset/portal-postgres -- \
+  kubectl --context "$ctx" -n lots-cp exec statefulset/portal-postgres -- \
     psql -v ON_ERROR_STOP=1 --username=portal_migrate --dbname=portal \
     -c "UPDATE public.platform_update_state SET channel = '${ch}' WHERE id = 1 AND updated_by = '' AND last_applied_seq = 0 AND available_seq = 0;" >/dev/null
 }
@@ -3086,10 +3397,11 @@ if broker_pub and os.path.isfile(broker_pub) and os.path.getsize(broker_pub) > 0
         print("UPDATE_BUNDLE_JWKS_FILE signing key must be distinct from portal-broker-signing key (kid collision)", file=sys.stderr)
         sys.exit(1)
 PY
-  log "installing ConfigMap/lots-update-bundle-jwks in namespace lots (${ctx})"
-  kubectl --context "$ctx" -n lots create configmap lots-update-bundle-jwks \
+  log "installing ConfigMap/lots-update-bundle-jwks in namespace lots-cp (${ctx})"
+  kubectl --context "$ctx" -n lots-cp create configmap lots-update-bundle-jwks \
     --from-file="jwks.json=${jwks_file}" \
-    --dry-run=client -o yaml | kubectl --context "$ctx" apply -f -
+    --dry-run=client -o yaml |
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi
 }
 
 sync_portal_broker_signing_jwks_configmap() {
@@ -3107,10 +3419,11 @@ sync_portal_broker_signing_jwks_configmap() {
     trap 'rm -f "$jwks_tmp"; exit 130' INT
     trap 'rm -f "$jwks_tmp"; exit 143' TERM
     build_portal_broker_forbidden_jwks "$jwks_tmp" || exit 1
-    log "installing ConfigMap/lots-portal-broker-signing-jwks in namespace lots (${ctx})"
-    kubectl --context "$ctx" -n lots create configmap lots-portal-broker-signing-jwks \
+    log "installing ConfigMap/lots-portal-broker-signing-jwks in namespace lots-cp (${ctx})"
+    kubectl --context "$ctx" -n lots-cp create configmap lots-portal-broker-signing-jwks \
       --from-file="jwks.json=${jwks_tmp}" \
-      --dry-run=client -o yaml | kubectl --context "$ctx" apply -f -
+      --dry-run=client -o yaml |
+      if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi
   ) || die "failed to install ConfigMap/lots-portal-broker-signing-jwks on ${ctx}"
 }
 
@@ -3118,7 +3431,7 @@ seed_lots_updater_state_configmap() {
   local ctx="$1" err_file="" err_msg="" safe_err=""
   err_file="$(umask 077 && mktemp)" ||
     die "unable to create temp file while checking ConfigMap/lots-updater-state on ${ctx}"
-  if kubectl --context "$ctx" -n lots get configmap lots-updater-state >/dev/null 2>"$err_file"; then
+  if kubectl --context "$ctx" -n lots-cp get configmap lots-updater-state >/dev/null 2>"$err_file"; then
     rm -f "$err_file"
     return 0
   fi
@@ -3128,16 +3441,20 @@ seed_lots_updater_state_configmap() {
     safe_err="$(printf '%s' "${err_msg:-kubectl exited non-zero}" | LC_ALL=C tr '\n\r\t' '   ' | LC_ALL=C tr -cd '\040-\176')"
     die "failed to check ConfigMap/lots-updater-state on ${ctx}: ${safe_err:-kubectl exited non-zero}"
   fi
-  log "seeding ConfigMap/lots-updater-state (lastAppliedSeq=0) in namespace lots (${ctx})"
-  if kubectl --context "$ctx" -n lots create configmap lots-updater-state \
-    --from-literal="lastAppliedSeq=0" >/dev/null 2>"$err_file"; then
+  log "seeding ConfigMap/lots-updater-state (lastAppliedSeq=0) in namespace lots-cp (${ctx})"
+  if {
+    kubectl --context "$ctx" -n lots-cp create configmap lots-updater-state \
+      --from-literal="lastAppliedSeq=0" --dry-run=client -o yaml |
+      if declare -F annotate_k8s_stdin >/dev/null; then annotate_k8s_stdin; else cat; fi |
+      kubectl --context "$ctx" create -f -
+  } >/dev/null 2>"$err_file"; then
     rm -f "$err_file"
     return 0
   fi
   err_msg="$(<"$err_file")"
   rm -f "$err_file"
   if [[ "$err_msg" == *"(AlreadyExists)"*"lots-updater-state"* || "$err_msg" == *'configmaps "lots-updater-state" already exists'* ]]; then
-    log "ConfigMap/lots-updater-state already exists in namespace lots (${ctx}); preserving existing lastAppliedSeq"
+    log "ConfigMap/lots-updater-state already exists in namespace lots-cp (${ctx}); preserving existing lastAppliedSeq"
     return 0
   fi
   safe_err="$(printf '%s' "${err_msg:-kubectl exited non-zero}" | LC_ALL=C tr '\n\r\t' '   ' | LC_ALL=C tr -cd '\040-\176')"
@@ -3183,7 +3500,7 @@ record_lots_updater_installed_commit() {
     trap 'rm -f "$err_file"' EXIT
     trap 'rm -f "$err_file"; exit 130' INT
     trap 'rm -f "$err_file"; exit 143' TERM
-    if kubectl --context "$ctx" -n lots patch configmap lots-updater-state --type merge \
+    if kubectl --context "$ctx" -n lots-cp patch configmap lots-updater-state --type merge \
       -p "{\"data\":{\"installedCommit\":\"${commit}\"}}" >/dev/null 2>"$err_file"; then
       exit 0
     fi
@@ -3252,28 +3569,38 @@ install_portal_stack() {
   ensure_secret_file "$STATE_DIR/secrets/s3_portal_access_key" 12
   ensure_secret_file "$STATE_DIR/secrets/s3_portal_secret_key" 24
 
+  local cp_domain_for_env="${domain:-${PORTAL_DOMAIN:-}}"
+  if [[ -n "$cp_domain_for_env" ]] && declare -F export_control_plane_url >/dev/null; then
+    export_control_plane_url "$cp_domain_for_env"
+  fi
+
   log "applying control-plane namespace, network policy, and portal/gateway secrets (${CP_CONTEXT})"
-  kubectl --context "$CP_CONTEXT" apply -f "$ROOT/k8s/control-plane/namespace.yaml"
-  kubectl --context "$CP_CONTEXT" apply -f "$ROOT/k8s/control-plane/network-policy.yaml"
+  if declare -F apply_k8s_annotated >/dev/null; then
+    apply_k8s_annotated "$CP_CONTEXT" <"$ROOT/k8s/control-plane/namespace.yaml"
+    apply_k8s_annotated "$CP_CONTEXT" <"$ROOT/k8s/control-plane/network-policy.yaml"
+  else
+    kubectl --context "$CP_CONTEXT" apply -f "$ROOT/k8s/control-plane/namespace.yaml"
+    kubectl --context "$CP_CONTEXT" apply -f "$ROOT/k8s/control-plane/network-policy.yaml"
+  fi
   ensure_broker_ca_resources "$CP_CONTEXT"
 
-  apply_secret_from_files "$CP_CONTEXT" lots lots-portal \
+  apply_secret_from_files "$CP_CONTEXT" lots-cp lots-portal \
     "COOKIE_SECRET=$STATE_DIR/secrets/cookie_secret"
-  apply_secret_from_files "$CP_CONTEXT" lots model-gateway-keys \
+  apply_secret_from_files "$CP_CONTEXT" lots-cp model-gateway-keys \
     "SESSION_KEY=$STATE_DIR/secrets/session_key" \
     "GATEWAY_ADMIN_TOKEN=$STATE_DIR/secrets/gateway_admin_token"
-  apply_secret_from_files "$CP_CONTEXT" lots seaweedfs-portal-creds \
+  apply_secret_from_files "$CP_CONTEXT" lots-cp seaweedfs-portal-creds \
     "access_key=$STATE_DIR/secrets/s3_portal_access_key" \
     "secret_key=$STATE_DIR/secrets/s3_portal_secret_key"
-  ensure_k8s_hex_secret "$CP_CONTEXT" lots lots-user-secrets-kek kek "$STATE_DIR/secrets/user_secrets_kek" 32
-  ensure_k8s_hex_secret "$CP_CONTEXT" lots ssh-gateway-token token "$STATE_DIR/secrets/ssh_gateway_token" 32
-  ensure_k8s_hex_secret "$CP_CONTEXT" lots kube-gateway-token token "$STATE_DIR/secrets/kube_gateway_token" 32
-  ensure_k8s_hex_secret "$CP_CONTEXT" lots lots-updater-token token "$STATE_DIR/secrets/lots_updater_token" 32
-  ensure_k8s_hex_secret "$CP_CONTEXT" lots git-gateway-admin-token token "$STATE_DIR/secrets/git_gateway_admin_token" 32
-  ensure_k8s_hex_secret "$CP_CONTEXT" lots internal-proxy-auth token "$STATE_DIR/secrets/internal_proxy_auth_token" 32
+  ensure_k8s_hex_secret "$CP_CONTEXT" lots-cp lots-user-secrets-kek kek "$STATE_DIR/secrets/user_secrets_kek" 32
+  ensure_k8s_hex_secret "$CP_CONTEXT" lots-cp ssh-gateway-token token "$STATE_DIR/secrets/ssh_gateway_token" 32
+  ensure_k8s_hex_secret "$CP_CONTEXT" lots-cp kube-gateway-token token "$STATE_DIR/secrets/kube_gateway_token" 32
+  ensure_k8s_hex_secret "$CP_CONTEXT" lots-cp lots-updater-token token "$STATE_DIR/secrets/lots_updater_token" 32
+  ensure_k8s_hex_secret "$CP_CONTEXT" lots-cp git-gateway-admin-token token "$STATE_DIR/secrets/git_gateway_admin_token" 32
+  ensure_k8s_hex_secret "$CP_CONTEXT" lots-cp internal-proxy-auth token "$STATE_DIR/secrets/internal_proxy_auth_token" 32
   sync_node_drain_token_secret "$CP_CONTEXT"
   ensure_ssh_gateway_host_key_secret "$CP_CONTEXT"
-  if kubectl --context "$CP_CONTEXT" -n lots get statefulset seaweedfs >/dev/null 2>&1; then
+  if kubectl --context "$CP_CONTEXT" -n lots-cp get statefulset seaweedfs >/dev/null 2>&1; then
     wait_seaweedfs_ready
     create_seaweedfs_bucket "user-vault"
     create_seaweedfs_bucket "user-git"
@@ -3283,14 +3610,15 @@ install_portal_stack() {
   fi
 
   ensure_ecdsa_p256_keypair "$STATE_DIR/secrets/portal_broker_signing.key" "$STATE_DIR/secrets/portal_broker_signing.pub.pem"
-  kubectl --context "$CP_CONTEXT" -n lots create secret generic portal-broker-signing-key \
+  kubectl --context "$CP_CONTEXT" -n lots-cp create secret generic portal-broker-signing-key \
     --from-file="signing.key=$STATE_DIR/secrets/portal_broker_signing.key" \
-    --dry-run=client -o yaml | kubectl --context "$CP_CONTEXT" apply -f -
+    --dry-run=client -o yaml |
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
   if declare -F sync_portal_broker_signing_jwks_configmap >/dev/null; then
     sync_portal_broker_signing_jwks_configmap "$CP_CONTEXT"
   fi
-  ensure_k8s_hex_secret "$CP_CONTEXT" lots broker-jwks-feed-token token "$STATE_DIR/secrets/broker_jwks_feed_token" 32
-  ensure_k8s_hex_secret "$CP_CONTEXT" lots cred-provider-internal-token token "$STATE_DIR/secrets/cred_provider_internal_token" 32
+  ensure_k8s_hex_secret "$CP_CONTEXT" lots-cp broker-jwks-feed-token token "$STATE_DIR/secrets/broker_jwks_feed_token" 32
+  ensure_k8s_hex_secret "$CP_CONTEXT" lots-cp cred-provider-internal-token token "$STATE_DIR/secrets/cred_provider_internal_token" 32
   if declare -F sync_update_bundle_jwks_configmap >/dev/null; then
     sync_update_bundle_jwks_configmap "$CP_CONTEXT"
   fi
@@ -3301,7 +3629,7 @@ install_portal_stack() {
   install_portal_postgres
 
   # Remove retired pre-ADR-014 static broker registry objects if present.
-  kubectl --context "$CP_CONTEXT" -n lots delete --ignore-not-found \
+  kubectl --context "$CP_CONTEXT" -n lots-cp delete --ignore-not-found \
     configmap/lots-brokers secret/lots-broker-creds >/dev/null 2>&1 || true
 
   local update_channel="${UPDATE_CHANNEL:-stable}"
@@ -3316,8 +3644,8 @@ install_portal_stack() {
     --from-literal="AWAKE_PER_PERSON=${AWAKE_PER_PERSON}"
     --from-literal="SESSIONS_PER_PERSON=${SESSIONS_PER_PERSON}"
     --from-literal="SNAPSHOT_FIDELITY=${SNAPSHOT_FIDELITY}"
-    --from-literal="MODEL_GATEWAY_URL=${live_gw_url:-http://model-gateway.lots.svc.cluster.local}"
-    --from-literal="SESSION_OTEL_ENDPOINT=${live_session_otel_ep:-http://model-gateway.lots.svc.cluster.local/otlp}"
+    --from-literal="MODEL_GATEWAY_URL=${live_gw_url:-http://model-gateway.lots-cp.svc.cluster.local}"
+    --from-literal="SESSION_OTEL_ENDPOINT=${live_session_otel_ep:-http://model-gateway.lots-cp.svc.cluster.local/otlp}"
     --from-literal="KUBE_ACCESS_MAX_TTL_SECONDS=${KUBE_ACCESS_MAX_TTL_SECONDS:-604800}"
     --from-literal="KUBE_ACCESS_CP_MODE=${cp_kube_access}"
     --from-literal="UPDATE_CHANNEL=${update_channel}"
@@ -3381,7 +3709,7 @@ install_portal_stack() {
     if is_in_cluster_zot_registry "${effective_session_image_registry:-$DEFAULT_SESSION_IMAGE_REGISTRY}"; then
       warn "SESSION_IMAGE is unset; Portal will boot in pre-session-image mode until 'make install-session-image' populates CP Zot (${effective_session_image_registry:-$DEFAULT_SESSION_IMAGE_REGISTRY})."
     else
-      SESSION_IMAGE="${effective_session_image_registry:-$DEFAULT_SESSION_IMAGE_REGISTRY}/session-base:${SESSION_IMAGE_TAG:-v9}"
+      SESSION_IMAGE="${effective_session_image_registry:-$DEFAULT_SESSION_IMAGE_REGISTRY}/session-base:${SESSION_IMAGE_TAG:-v10}"
       warn "SESSION_IMAGE is unset; defaulting to ${SESSION_IMAGE}. Set SESSION_IMAGE to a digest-pinned reference or run 'make install-session-image'."
     fi
   fi
@@ -3437,27 +3765,33 @@ install_portal_stack() {
       loki_sel="$live_loki_selector"
     fi
     settings_args+=(
-      --from-literal="LOKI_URL=${live_loki_url:-http://loki.lots.svc.cluster.local:3100}"
+      --from-literal="LOKI_URL=${live_loki_url:-http://loki.grafana.svc.cluster.local:3100}"
       --from-literal="LOKI_SELECTOR=${loki_sel}"
-      --from-literal="MIMIR_URL=${live_mimir_url:-http://mimir.lots.svc.cluster.local:9009}"
-      --from-literal="OTEL_EXPORTER_OTLP_ENDPOINT=${live_otel_ep:-http://otel-collector.lots.svc.cluster.local:4318}"
+      --from-literal="MIMIR_URL=${live_mimir_url:-http://mimir.grafana.svc.cluster.local:9009}"
+      --from-literal="OTEL_EXPORTER_OTLP_ENDPOINT=${live_otel_ep:-http://otel-collector.otel-system.svc.cluster.local:4318}"
     )
   fi
   settings_args+=(
-    --from-literal="TASK_IMAGE_REGISTRY_URL=${live_reg_url:-https://zot.lots.svc.cluster.local:5000}"
-    --from-literal="TASK_IMAGE_REPOS=${TASK_IMAGE_REPOS:-zot.lots.svc.cluster.local:5000/lots-tasks}"
+    --from-literal="TASK_IMAGE_REGISTRY_URL=${live_reg_url:-https://zot.lots-cp.svc.cluster.local:5000}"
+    --from-literal="TASK_IMAGE_REPOS=${TASK_IMAGE_REPOS:-zot.lots-cp.svc.cluster.local:5000/lots-tasks}"
   )
-  kubectl --context "$CP_CONTEXT" -n lots create configmap portal-settings \
-    "${settings_args[@]}" --dry-run=client -o yaml | kubectl --context "$CP_CONTEXT" apply -f -
-  kubectl --context "$CP_CONTEXT" -n lots create configmap internal-proxy-settings \
+  kubectl --context "$CP_CONTEXT" -n lots-cp create configmap portal-settings \
+    "${settings_args[@]}" --dry-run=client -o yaml |
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
+  kubectl --context "$CP_CONTEXT" -n lots-cp create configmap internal-proxy-settings \
     --from-literal="INTERNAL_ALLOWED_CIDRS=${INTERNAL_ALLOWED_CIDRS}" \
     --from-literal="INTERNAL_DENIED_CIDRS=${INTERNAL_DENIED_CIDRS}" \
     --from-literal="CLUSTER_POD_CIDR=${CLUSTER_POD_CIDR}" \
     --from-literal="CLUSTER_SERVICE_CIDR=${CLUSTER_SERVICE_CIDR}" \
-    --dry-run=client -o yaml | kubectl --context "$CP_CONTEXT" apply -f -
+    --dry-run=client -o yaml |
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
 
   log "applying lots-builders namespace, quota, and network policy (${CP_CONTEXT})"
-  kubectl --context "$CP_CONTEXT" apply -k "$ROOT/k8s/control-plane/builders"
+  if declare -F apply_k8s_annotated >/dev/null && [[ -n "${LOTS_CONTROL_PLANE_URL:-}" ]]; then
+    kubectl kustomize "$ROOT/k8s/control-plane/builders" | apply_k8s_annotated "$CP_CONTEXT"
+  else
+    kubectl --context "$CP_CONTEXT" apply -k "$ROOT/k8s/control-plane/builders"
+  fi
 
   log "applying model-gateway, portal, lots-updater, ssh-gateway, kube-gateway, git-gateway, build-gateway, internal-proxy, and cred-provider manifests"
   export PORTAL_IMAGE MODEL_GATEWAY_IMAGE SSH_GATEWAY_IMAGE KUBE_GATEWAY_IMAGE GIT_GATEWAY_IMAGE BUILD_GATEWAY_IMAGE INTERNAL_PROXY_IMAGE CRED_PROVIDER_IMAGE LOTS_UPDATER_IMAGE BUILDKIT_IMAGE PROJECT_ID SESSION_BUDGET_USD DEFAULT_IMAGE_VISIBILITY
@@ -3469,12 +3803,12 @@ install_portal_stack() {
   DEFAULT_IMAGE_VISIBILITY="$(config_value DEFAULT_IMAGE_VISIBILITY)"
   DEFAULT_IMAGE_VISIBILITY="${DEFAULT_IMAGE_VISIBILITY:-private}"
   render "k8s/control-plane/model-gateway" MODEL_GATEWAY_IMAGE SESSION_BUDGET_USD |
-    kubectl --context "$CP_CONTEXT" apply -f -
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
   if [[ "$cp_kube_access" == "view" || "$cp_kube_access" == "admin" ]]; then
     log "applying portal and kube-gateway with control-plane access overlay (${cp_kube_access})"
     render "k8s/control-plane/patches/kube-gateway-cp-${cp_kube_access}" \
       "${portal_render_vars[@]}" KUBE_GATEWAY_IMAGE |
-      kubectl --context "$CP_CONTEXT" apply -f -
+      if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
     if [[ "$cp_kube_access" == "view" ]]; then
       kubectl --context "$CP_CONTEXT" delete --ignore-not-found \
         clusterrole/kube-gateway-impersonate-admin \
@@ -3491,10 +3825,10 @@ install_portal_stack() {
     fi
   else
     render "k8s/control-plane/portal" "${portal_render_vars[@]}" |
-      kubectl --context "$CP_CONTEXT" apply -f -
+      if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
     render "k8s/control-plane/kube-gateway" KUBE_GATEWAY_IMAGE |
-      kubectl --context "$CP_CONTEXT" apply -f -
-    kubectl --context "$CP_CONTEXT" -n lots delete --ignore-not-found \
+      if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
+    kubectl --context "$CP_CONTEXT" -n lots-cp delete --ignore-not-found \
       serviceaccount/kube-gateway networkpolicy/kube-gateway-cp-apiserver >/dev/null 2>&1 || true
     kubectl --context "$CP_CONTEXT" delete --ignore-not-found \
       clusterrole/kube-gateway-impersonate-view clusterrolebinding/kube-gateway-impersonate-view \
@@ -3512,19 +3846,24 @@ install_portal_stack() {
   fi
   deploy_colocated_node_drain_sentinel "$CP_CONTEXT"
   render "k8s/control-plane/ssh-gateway" SSH_GATEWAY_IMAGE |
-    kubectl --context "$CP_CONTEXT" apply -f -
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
   render "k8s/control-plane/git-gateway" GIT_GATEWAY_IMAGE |
-    kubectl --context "$CP_CONTEXT" apply -f -
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
   render "k8s/control-plane/build-gateway" BUILD_GATEWAY_IMAGE BUILDKIT_IMAGE |
-    kubectl --context "$CP_CONTEXT" apply -f -
+    if declare -F inject_deployment_control_plane_env_stdin >/dev/null; then
+      inject_deployment_control_plane_env_stdin build-gateway build-gateway lots-cp
+    else
+      cat
+    fi |
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
   render "k8s/control-plane/internal-proxy" INTERNAL_PROXY_IMAGE |
-    kubectl --context "$CP_CONTEXT" apply -f -
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
   render "k8s/control-plane/cred-provider" CRED_PROVIDER_IMAGE |
-    kubectl --context "$CP_CONTEXT" apply -f -
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
   render "k8s/control-plane/lots-updater" LOTS_UPDATER_IMAGE |
-    kubectl --context "$CP_CONTEXT" apply -f -
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
   # Clean up retired vpc-proxy objects left over from pre-ADR-013 clusters.
-  kubectl --context "$CP_CONTEXT" -n lots delete --ignore-not-found \
+  kubectl --context "$CP_CONTEXT" -n lots-cp delete --ignore-not-found \
     deploy/vpc-proxy svc/vpc-proxy sa/vpc-proxy secret/vpc-proxy-auth \
     configmap/vpc-proxy-settings \
     netpol/vpc-proxy-vpc-egress netpol/vpc-proxy-control-plane netpol/vpc-proxy-ingress >/dev/null
@@ -3533,23 +3872,23 @@ install_portal_stack() {
   fi
   if [[ -n "$ingress_external_ip" ]]; then
     log "patching svc/ssh-gateway with externalIP ${ingress_external_ip} (port 2222) and pinning ssh-gateway to lots.dev/ingress=true on ${CP_CONTEXT}"
-    patch_from_template "$CP_CONTEXT" lots svc/ssh-gateway merge \
+    patch_from_template "$CP_CONTEXT" lots-cp svc/ssh-gateway merge \
       "$cp_patches/caddy-vm-externalip.yaml.tmpl" \
       "NODE_IP=${ingress_external_ip}"
-    kubectl --context "$CP_CONTEXT" -n lots patch deployment ssh-gateway \
+    kubectl --context "$CP_CONTEXT" -n lots-cp patch deployment ssh-gateway \
       --type strategic --patch-file "$cp_patches/ssh-gateway-ingress-node-pin.yaml"
   fi
 
   if [[ -n "$GCP_CREDENTIALS_FILE" ]]; then
     log "mounting GCP_CREDENTIALS_FILE into model-gateway (non-Workload-Identity mode)"
-    ensure_gcp_adc_secret
-    kubectl --context "$CP_CONTEXT" -n lots patch deployment model-gateway \
+    ensure_gcp_adc_secret lots-cp
+    kubectl --context "$CP_CONTEXT" -n lots-cp patch deployment model-gateway \
       --type strategic --patch-file "$cp_patches/model-gateway-gcp-adc.yaml"
   else
     # Safe on GKE Workload Identity and GCE VMs too: model-gateway still tries
     # ADC / metadata credentials first and only falls back to offline telemetry
     # when GCP credentials are unavailable.
-    kubectl --context "$CP_CONTEXT" -n lots patch deployment model-gateway \
+    kubectl --context "$CP_CONTEXT" -n lots-cp patch deployment model-gateway \
       --type strategic --patch-file "$cp_patches/model-gateway-offline.yaml"
   fi
 }
@@ -3587,7 +3926,7 @@ get_portal_settings_cm_json() {
   local ctx="$1" err_file="" err_msg="" safe_err="" cm_json=""
   err_file="$(umask 077 && mktemp)" || die "unable to create temp file while reading portal-settings"
   chmod 0600 "$err_file"
-  if cm_json="$(kubectl --context "$ctx" -n lots get configmap portal-settings -o json 2>"$err_file")"; then
+  if cm_json="$(kubectl --context "$ctx" -n lots-cp get configmap portal-settings -o json 2>"$err_file")"; then
     rm -f "$err_file"
     printf '%s' "$cm_json"
     return 0
@@ -3599,7 +3938,7 @@ get_portal_settings_cm_json() {
     trimmed_err="${trimmed_err%?}"
   done
   if [[ "$trimmed_err" == 'Error from server (NotFound): configmaps "portal-settings" not found' || \
-    "$trimmed_err" == 'Error from server (NotFound): namespaces "lots" not found' ]]; then
+    "$trimmed_err" == 'Error from server (NotFound): namespaces "lots-cp" not found' ]]; then
     return 0
   fi
   safe_err="$(printf '%s' "${err_msg:-kubectl exited non-zero}" | LC_ALL=C tr '\n\r\t' '   ' | LC_ALL=C tr -cd '\040-\176')"
@@ -3643,7 +3982,7 @@ wait_cred_provider_if_podcert_ready() {
   local ctx="$1"
   if has_podcert_trust_bundle "$ctx"; then
     log "waiting for cred-provider"
-    kubectl --context "$ctx" -n lots rollout status deployment/cred-provider --timeout=120s
+    kubectl --context "$ctx" -n lots-cp rollout status deployment/cred-provider --timeout=120s
   else
     log "deferring cred-provider readiness until Substrate podcertificate-controller is installed on ${ctx}"
   fi
@@ -3755,7 +4094,7 @@ for k in sys.argv[1:]:
     done <"$_cm_tmp"
     rm -f "$_cm_tmp"
   fi
-  if [[ -n "$(kubectl --context "$CP_CONTEXT" -n lots get svc otel-collector -o name 2>/dev/null || true)" ]]; then
+  if [[ -n "$(kubectl --context "$CP_CONTEXT" -n otel-system get svc otel-collector -o name 2>/dev/null || true)" ]]; then
     has_otel_svc=1
     with_obs=1
   elif [[ -n "$live_loki_url" || -n "$live_mimir_url" || -n "$live_otel_ep" ]]; then
@@ -3770,7 +4109,7 @@ for k in sys.argv[1:]:
     else
       domain="$(validate_ingress_value domain "$PORTAL_DOMAIN")"
     fi
-  elif [[ -n "$(kubectl --context "$CP_CONTEXT" -n lots get svc caddy -o name 2>/dev/null || true)" ]] &&
+  elif [[ -n "$(kubectl --context "$CP_CONTEXT" -n lots-cp get svc caddy -o name 2>/dev/null || true)" ]] &&
     [[ -n "${PORTAL_DOMAIN:-}" ]]; then
     domain="$(validate_ingress_value domain "$PORTAL_DOMAIN")"
   fi
@@ -3924,6 +4263,9 @@ for k in sys.argv[1:]:
   validate_gcp_credentials_preflight "$allow_no_gcp_credentials"
   _gcp_creds_preflight_done=1
 
+  if [[ -n "${domain:-${PORTAL_DOMAIN:-}}" ]] && declare -F export_control_plane_url >/dev/null; then
+    export_control_plane_url "${domain:-${PORTAL_DOMAIN:-}}"
+  fi
   if declare -F install_cp_podcert_signer >/dev/null; then
     install_cp_podcert_signer "$CP_CONTEXT"
   fi
@@ -3938,32 +4280,32 @@ for k in sys.argv[1:]:
   if [[ -n "$OTLP_UPSTREAM_ENDPOINT" ]]; then
     patch_model_gateway_otlp "$OTLP_UPSTREAM_ENDPOINT"
   elif (( has_otel_svc )); then
-    patch_model_gateway_otlp "http://otel-collector.lots.svc.cluster.local:4318"
+    patch_model_gateway_otlp "http://otel-collector.otel-system.svc.cluster.local:4318"
   fi
 
   log "waiting for model-gateway"
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/model-gateway --timeout=180s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/model-gateway --timeout=180s
   update_portal_gateway_urls
   log "restarting portal so updated portal-settings take effect"
-  kubectl --context "$CP_CONTEXT" -n lots rollout restart deployment/portal
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/portal --timeout=120s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout restart deployment/portal
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/portal --timeout=120s
   log "waiting for ssh-gateway"
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/ssh-gateway --timeout=120s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/ssh-gateway --timeout=120s
   log "waiting for kube-gateway"
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/kube-gateway --timeout=120s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/kube-gateway --timeout=120s
   log "waiting for git-gateway"
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/git-gateway --timeout=120s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/git-gateway --timeout=120s
   log "waiting for build-gateway"
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/build-gateway --timeout=120s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/build-gateway --timeout=120s
   log "restarting internal-proxy so updated internal-proxy-settings take effect"
-  kubectl --context "$CP_CONTEXT" -n lots rollout restart deployment/internal-proxy
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/internal-proxy --timeout=120s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout restart deployment/internal-proxy
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/internal-proxy --timeout=120s
   wait_cred_provider_if_podcert_ready "$CP_CONTEXT"
   log "waiting for lots-updater"
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/lots-updater --timeout=120s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/lots-updater --timeout=120s
 
   local portal_ep=""
-  portal_ep="$(resolve_svc_endpoint "$CP_CONTEXT" lots portal 80 || true)"
+  portal_ep="$(resolve_svc_endpoint "$CP_CONTEXT" lots-cp portal 80 || true)"
   if [[ -n "$portal_ep" ]]; then
     printf '%s\n' "$portal_ep" >"$STATE_DIR/portal_endpoint"
   fi
@@ -3973,7 +4315,7 @@ cmd_uninstall_portal() {
   need_cmd kubectl
   [[ -n "$CP_CONTEXT" ]] || die "set CP_CONTEXT"
   log "removing portal, lots-updater, portal-postgres, model-gateway, ssh-gateway, kube-gateway, git-gateway, build-gateway, internal-proxy, and cred-provider from ${CP_CONTEXT}"
-  kubectl --context "$CP_CONTEXT" -n lots delete \
+  kubectl --context "$CP_CONTEXT" -n lots-cp delete \
     deployment/portal svc/portal svc/portal-sandbox svc/portal-webhook serviceaccount/portal pvc/portal-data \
     deployment/lots-podcert-signer serviceaccount/lots-podcert-signer networkpolicy/lots-podcert-signer-control-plane secret/lots-cp-pki-ca \
     deployment/lots-updater serviceaccount/lots-updater role/lots-updater rolebinding/lots-updater \
@@ -4024,11 +4366,11 @@ cmd_uninstall_portal() {
       clusterrole/lots-k8s-readonly clusterrolebinding/lots-k8s-readonly \
       clusterrolebinding/lots-k8s-admin
   fi
-  kubectl --context "$CP_CONTEXT" -n agent-sessions delete \
+  kubectl --context "$CP_CONTEXT" -n lots-sessions delete \
     role/portal-worker-manager rolebinding/portal-worker-manager \
     secret/lots-node-drain-token \
     --ignore-not-found
-  kubectl --context "$CP_CONTEXT" -n lots delete pvc -l app.kubernetes.io/name=portal-postgres --ignore-not-found
+  kubectl --context "$CP_CONTEXT" -n lots-cp delete pvc -l app.kubernetes.io/name=portal-postgres --ignore-not-found
   kubectl --context "$CP_CONTEXT" -n lots-builders delete \
     role/build-gateway-builders rolebinding/build-gateway-builders \
     --ignore-not-found
@@ -4037,22 +4379,31 @@ cmd_uninstall_portal() {
 
 install_observability_stack() {
   local with_gcp_obs="$1" domain="${2:-}"
+  if [[ -n "$domain" ]] && declare -F export_control_plane_url >/dev/null; then
+    export_control_plane_url "$domain"
+  fi
   local obs_svc
   for obs_svc in loki mimir tempo; do
     ensure_secret_file "$STATE_DIR/secrets/s3_obs_${obs_svc}_access_key" 12
     ensure_secret_file "$STATE_DIR/secrets/s3_obs_${obs_svc}_secret_key" 24
   done
 
-  kubectl --context "$CP_CONTEXT" apply -f "$ROOT/k8s/control-plane/namespace.yaml"
+  if declare -F apply_k8s_annotated >/dev/null; then
+    apply_k8s_annotated "$CP_CONTEXT" <"$ROOT/k8s/control-plane/namespace.yaml"
+    apply_k8s_annotated "$CP_CONTEXT" <"$ROOT/k8s/control-plane/observability/namespaces.yaml"
+  else
+    kubectl --context "$CP_CONTEXT" apply -f "$ROOT/k8s/control-plane/namespace.yaml"
+    kubectl --context "$CP_CONTEXT" apply -f "$ROOT/k8s/control-plane/observability/namespaces.yaml"
+  fi
   for obs_svc in loki mimir tempo; do
-    apply_secret_from_files "$CP_CONTEXT" lots "seaweedfs-obs-${obs_svc}" \
+    apply_secret_from_files "$CP_CONTEXT" grafana "seaweedfs-obs-${obs_svc}" \
       "access_key=$STATE_DIR/secrets/s3_obs_${obs_svc}_access_key" \
       "secret_key=$STATE_DIR/secrets/s3_obs_${obs_svc}_secret_key"
   done
   sync_seaweedfs_config
 
   log "restarting SeaweedFS and provisioning observability buckets (obs-loki, obs-mimir, obs-tempo)"
-  kubectl --context "$CP_CONTEXT" -n lots rollout restart statefulset/seaweedfs >/dev/null
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout restart statefulset/seaweedfs >/dev/null
   wait_seaweedfs_ready
   local obs_bucket
   for obs_bucket in obs-loki obs-mimir obs-tempo; do
@@ -4066,49 +4417,53 @@ install_observability_stack() {
   export LOKI_IMAGE MIMIR_IMAGE TEMPO_IMAGE GRAFANA_IMAGE OTEL_COLLECTOR_IMAGE GRAFANA_ROOT_URL OBS_RETENTION
   local obs_dep
   for obs_dep in mimir tempo; do
-    if kubectl --context "$CP_CONTEXT" -n lots get "deployment/${obs_dep}" >/dev/null 2>&1; then
+    if kubectl --context "$CP_CONTEXT" -n grafana get "deployment/${obs_dep}" >/dev/null 2>&1; then
       log "removing legacy emptyDir deployment/${obs_dep} before creating StatefulSet"
-      kubectl --context "$CP_CONTEXT" -n lots delete "deployment/${obs_dep}" --cascade=foreground --wait=true --timeout=120s >/dev/null
-      kubectl --context "$CP_CONTEXT" -n lots wait --for=delete pod -l "app.kubernetes.io/name=${obs_dep}" --timeout=120s >/dev/null 2>&1 || true
+      kubectl --context "$CP_CONTEXT" -n grafana delete "deployment/${obs_dep}" --cascade=foreground --wait=true --timeout=120s >/dev/null
+      kubectl --context "$CP_CONTEXT" -n grafana wait --for=delete pod -l "app.kubernetes.io/name=${obs_dep}" --timeout=120s >/dev/null 2>&1 || true
     fi
   done
   render "k8s/control-plane/observability" LOKI_IMAGE MIMIR_IMAGE TEMPO_IMAGE GRAFANA_IMAGE OTEL_COLLECTOR_IMAGE GRAFANA_ROOT_URL OBS_RETENTION |
-    kubectl --context "$CP_CONTEXT" apply -f -
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
 
   if (( with_gcp_obs )); then
     log "enabling additive GCP OTLP copy to telemetry.googleapis.com:443 (same otelcol-contrib image; local LGTM stays primary)"
     export PROJECT_ID
     render "k8s/control-plane/observability-gcp" PROJECT_ID |
-      kubectl --context "$CP_CONTEXT" apply -f -
+      if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
     if [[ -n "$OTEL_GCP_SA_EMAIL" ]]; then
-      kubectl --context "$CP_CONTEXT" -n lots annotate serviceaccount otel-collector \
+      kubectl --context "$CP_CONTEXT" -n otel-system annotate serviceaccount otel-collector \
         "iam.gke.io/gcp-service-account=${OTEL_GCP_SA_EMAIL}" --overwrite
     fi
     if [[ -n "$GCP_CREDENTIALS_FILE" ]]; then
       log "mounting GCP_CREDENTIALS_FILE into otel-collector for additive GCP OTLP copy"
-      ensure_gcp_adc_secret
-      kubectl --context "$CP_CONTEXT" -n lots patch deployment otel-collector \
+      ensure_gcp_adc_secret otel-system
+      kubectl --context "$CP_CONTEXT" -n otel-system patch deployment otel-collector \
         --type strategic --patch-file "$cp_patches/otel-collector-gcp-adc.yaml"
     fi
   else
-    kubectl --context "$CP_CONTEXT" -n lots delete networkpolicy otel-collector-gcp-egress --ignore-not-found >/dev/null
+    kubectl --context "$CP_CONTEXT" -n otel-system delete networkpolicy otel-collector-gcp-egress --ignore-not-found >/dev/null
   fi
 
-  if kubectl --context "$CP_CONTEXT" -n lots get deployment model-gateway >/dev/null 2>&1; then
-    patch_model_gateway_otlp "http://otel-collector.lots.svc.cluster.local:4318"
+  if kubectl --context "$CP_CONTEXT" -n lots-cp get deployment model-gateway >/dev/null 2>&1; then
+    patch_model_gateway_otlp "http://otel-collector.otel-system.svc.cluster.local:4318"
   fi
-  if kubectl --context "$CP_CONTEXT" -n broker-gateway get deployment broker-gateway >/dev/null 2>&1; then
-    patch_broker_gateway_otlp "$CP_CONTEXT" "http://otel-collector.lots.svc.cluster.local:4318"
+  if kubectl --context "$CP_CONTEXT" -n lots-broker-gateway get deployment broker-gateway >/dev/null 2>&1; then
+    patch_broker_gateway_otlp "$CP_CONTEXT" "http://otel-collector.otel-system.svc.cluster.local:4318"
   fi
 
-  log "waiting for Loki, Mimir, Tempo, Grafana, and OTel Collector"
-  kubectl --context "$CP_CONTEXT" -n lots rollout restart \
-    statefulset/loki statefulset/mimir statefulset/tempo deployment/grafana deployment/otel-collector >/dev/null
-  kubectl --context "$CP_CONTEXT" -n lots rollout status statefulset/loki --timeout=180s
-  kubectl --context "$CP_CONTEXT" -n lots rollout status statefulset/mimir --timeout=180s
-  kubectl --context "$CP_CONTEXT" -n lots rollout status statefulset/tempo --timeout=180s
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/grafana --timeout=180s
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/otel-collector --timeout=180s
+  log "waiting for Loki, Mimir, Tempo, Grafana (grafana), and OTel Collector (otel-system / otel-logs)"
+  kubectl --context "$CP_CONTEXT" -n grafana rollout restart \
+    statefulset/loki statefulset/mimir statefulset/tempo deployment/grafana >/dev/null
+  kubectl --context "$CP_CONTEXT" -n otel-system rollout restart deployment/otel-collector >/dev/null
+  kubectl --context "$CP_CONTEXT" -n grafana rollout status statefulset/loki --timeout=180s
+  kubectl --context "$CP_CONTEXT" -n grafana rollout status statefulset/mimir --timeout=180s
+  kubectl --context "$CP_CONTEXT" -n grafana rollout status statefulset/tempo --timeout=180s
+  kubectl --context "$CP_CONTEXT" -n grafana rollout status deployment/grafana --timeout=180s
+  kubectl --context "$CP_CONTEXT" -n otel-system rollout status deployment/otel-collector --timeout=180s
+  if kubectl --context "$CP_CONTEXT" -n otel-logs get daemonset otel-collector-logs >/dev/null 2>&1; then
+    kubectl --context "$CP_CONTEXT" -n otel-logs rollout status daemonset/otel-collector-logs --timeout=180s
+  fi
 }
 
 cmd_install_observability() {
@@ -4143,34 +4498,44 @@ cmd_install_observability() {
   fi
 
   install_observability_stack "$with_gcp_obs" "$domain"
-  if kubectl --context "$CP_CONTEXT" -n lots get configmap portal-settings >/dev/null 2>&1; then
-    kubectl --context "$CP_CONTEXT" -n lots patch configmap portal-settings \
+  if kubectl --context "$CP_CONTEXT" -n lots-cp get configmap portal-settings >/dev/null 2>&1; then
+    kubectl --context "$CP_CONTEXT" -n lots-cp patch configmap portal-settings \
       --type merge --patch-file "$cp_patches/portal-settings-observability.yaml"
-    kubectl --context "$CP_CONTEXT" -n lots rollout restart deployment/portal >/dev/null 2>&1 || true
+    kubectl --context "$CP_CONTEXT" -n lots-cp rollout restart deployment/portal >/dev/null 2>&1 || true
   fi
 }
 
 cmd_uninstall_observability() {
   need_cmd kubectl
   [[ -n "$CP_CONTEXT" ]] || die "set CP_CONTEXT"
-  log "removing observability stack from ${CP_CONTEXT}"
-  kubectl --context "$CP_CONTEXT" -n lots delete \
-    statefulset/loki statefulset/mimir statefulset/tempo deployment/mimir deployment/tempo deployment/grafana deployment/otel-collector \
-    svc/loki svc/mimir svc/tempo svc/grafana svc/otel-collector \
+  log "removing observability stack (grafana, otel-system, otel-logs) from ${CP_CONTEXT}"
+  kubectl --context "$CP_CONTEXT" -n grafana delete \
+    statefulset/loki statefulset/mimir statefulset/tempo deployment/mimir deployment/tempo deployment/grafana \
+    svc/loki svc/mimir svc/tempo svc/grafana \
     configmap/loki-config configmap/mimir-config configmap/tempo-config \
-    configmap/grafana-provisioning configmap/grafana-dashboards \
-    configmap/otel-collector-config configmap/otel-collector-gcp \
+    configmap/grafana-provisioning configmap/grafana-dashboards configmap/grafana-alerting \
     secret/seaweedfs-obs-loki secret/seaweedfs-obs-mimir secret/seaweedfs-obs-tempo \
-    serviceaccount/otel-collector \
-    networkpolicy/observability-oss-control-plane networkpolicy/loki-control-plane \
+    networkpolicy/default-deny networkpolicy/loki-control-plane \
     networkpolicy/mimir-control-plane networkpolicy/tempo-control-plane \
-    networkpolicy/grafana-control-plane networkpolicy/otel-collector-gcp-egress \
+    networkpolicy/grafana-control-plane \
+    --ignore-not-found
+  kubectl --context "$CP_CONTEXT" -n otel-system delete \
+    deployment/otel-collector svc/otel-collector serviceaccount/otel-collector \
+    configmap/otel-collector-config configmap/otel-collector-gcp \
+    secret/model-gateway-gcp-adc \
+    networkpolicy/default-deny networkpolicy/observability-oss-control-plane \
+    networkpolicy/otel-collector-gcp-egress \
+    --ignore-not-found
+  kubectl --context "$CP_CONTEXT" -n otel-logs delete \
+    daemonset/otel-collector-logs configmap/otel-collector-logs-config serviceaccount/otel-collector-logs \
+    networkpolicy/default-deny networkpolicy/otel-collector-logs \
     --ignore-not-found
   kubectl --context "$CP_CONTEXT" delete \
     clusterrole/lots-otel-collector-scrape clusterrolebinding/lots-otel-collector-scrape \
     --ignore-not-found
-  kubectl --context "$CP_CONTEXT" -n lots delete pvc \
+  kubectl --context "$CP_CONTEXT" -n grafana delete pvc \
     -l 'app.kubernetes.io/name in (loki,mimir,tempo,grafana)' --ignore-not-found
+  delete_lots_owned_namespace "$CP_CONTEXT" lots-logs --wait=false
 }
 
 cmd_install_ingress() {
@@ -4245,17 +4610,24 @@ if "OIDC_ISSUER_URL" in d and d["OIDC_ISSUER_URL"] is not None:
     fi
   fi
 
-  kubectl --context "$CP_CONTEXT" apply -f "$ROOT/k8s/control-plane/namespace.yaml"
+  if [[ -n "$ingress_domain" ]] && declare -F export_control_plane_url >/dev/null; then
+    export_control_plane_url "$ingress_domain"
+  fi
+  if declare -F apply_k8s_annotated >/dev/null; then
+    apply_k8s_annotated "$CP_CONTEXT" <"$ROOT/k8s/control-plane/namespace.yaml"
+  else
+    kubectl --context "$CP_CONTEXT" apply -f "$ROOT/k8s/control-plane/namespace.yaml"
+  fi
   apply_ingress_secrets_and_config "$ingress_domain" "$oidc_client_id" "$oidc_client_secret" "$oidc_issuer_url"
   deploy_control_plane_ingress "$ingress_domain" "$ingress_external_ip"
   printf 'https://%s\n' "$ingress_domain" >"$STATE_DIR/portal_endpoint"
 
-  if kubectl --context "$CP_CONTEXT" -n lots get configmap portal-settings >/dev/null 2>&1; then
+  if kubectl --context "$CP_CONTEXT" -n lots-cp get configmap portal-settings >/dev/null 2>&1; then
     local effective_app_domain="" effective_broker_domain="" effective_oidc_issuer=""
     effective_app_domain="$(resolve_effective_app_domain "$ingress_domain")"
     effective_broker_domain="$(resolve_effective_broker_domain "$ingress_domain")"
     effective_oidc_issuer="${oidc_issuer_url:-https://accounts.google.com}"
-    patch_from_template "$CP_CONTEXT" lots configmap/portal-settings merge \
+    patch_from_template "$CP_CONTEXT" lots-cp configmap/portal-settings merge \
       "$cp_patches/portal-settings-ingress.yaml.tmpl" \
       "OIDC_CLIENT_ID=${oidc_client_id}" \
       "OIDC_ISSUER_URL=${effective_oidc_issuer}" \
@@ -4267,10 +4639,10 @@ if "OIDC_ISSUER_URL" in d and d["OIDC_ISSUER_URL"] is not None:
     if [[ -n "$effective_app_domain" ]]; then
       local app_domain_patch=""
       app_domain_patch="$(python3 -c 'import json, sys; print(json.dumps({"data": {"APP_DOMAIN": sys.argv[1]}}, separators=(",", ":")))' "$effective_app_domain")"
-      kubectl --context "$CP_CONTEXT" -n lots patch configmap portal-settings \
+      kubectl --context "$CP_CONTEXT" -n lots-cp patch configmap portal-settings \
         --type merge --patch "$app_domain_patch"
     fi
-    kubectl --context "$CP_CONTEXT" -n lots rollout restart deployment/portal >/dev/null 2>&1 || true
+    kubectl --context "$CP_CONTEXT" -n lots-cp rollout restart deployment/portal >/dev/null 2>&1 || true
   fi
 }
 
@@ -4278,13 +4650,13 @@ cmd_uninstall_ingress() {
   need_cmd kubectl
   [[ -n "$CP_CONTEXT" ]] || die "set CP_CONTEXT"
   log "removing Caddy and oauth2-proxy ingress from ${CP_CONTEXT}"
-  kubectl --context "$CP_CONTEXT" -n lots delete \
+  kubectl --context "$CP_CONTEXT" -n lots-cp delete \
     statefulset/caddy svc/caddy configmap/caddy-config serviceaccount/caddy \
     deployment/oauth2-proxy svc/oauth2-proxy configmap/oauth2-proxy-config \
     secret/oauth2-proxy-creds secret/caddy-cloudflare-dns secret/caddy-broker-tls serviceaccount/oauth2-proxy \
     networkpolicy/caddy-ingress networkpolicy/oauth2-proxy-ingress \
     --ignore-not-found
-  kubectl --context "$CP_CONTEXT" -n lots delete pvc -l app.kubernetes.io/name=caddy --ignore-not-found
+  kubectl --context "$CP_CONTEXT" -n lots-cp delete pvc -l app.kubernetes.io/name=caddy --ignore-not-found
 }
 
 # check_cp_node_ownership_advisory runs non-blocking Control Plane preflight
@@ -4333,7 +4705,11 @@ print("no")
     done < <(python3 -c '
 import json, sys
 target_ip = sys.argv[1]
-lots_ns = {"lots", "lots-builders", "lots-logs"}
+lots_ns = {
+    "lots-cp", "lots-builders", "grafana", "otel-system", "otel-logs",
+    "lots-agent", "lots-broker-gateway", "lots-taskd", "lots-sessions",
+    "lots", "lots-logs",
+}
 target_ports = {80, 443, 2222}
 try:
     items = json.load(sys.stdin).get("items") or []
@@ -4438,6 +4814,9 @@ cmd_install_control_plane() {
     resolve_portal_auth_config
   fi
   local OIDC_ISSUER_URL="${oidc_issuer_url:-${OIDC_ISSUER_URL:-}}"
+  if [[ -n "${ingress_domain:-${PORTAL_DOMAIN:-}}" ]] && declare -F export_control_plane_url >/dev/null; then
+    export_control_plane_url "${ingress_domain:-${PORTAL_DOMAIN:-}}"
+  fi
 
   if declare -F check_cp_node_ownership_advisory >/dev/null; then
     check_cp_node_ownership_advisory "$CP_CONTEXT" "$ingress_external_ip"
@@ -4466,33 +4845,33 @@ cmd_install_control_plane() {
 
   export ZOT_IMAGE
   render "k8s/control-plane/registry" ZOT_IMAGE |
-    kubectl --context "$CP_CONTEXT" apply -f -
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$CP_CONTEXT"; else kubectl --context "$CP_CONTEXT" apply -f -; fi
   if (( with_ingress )); then
     apply_ingress_secrets_and_config "$ingress_domain" "$oidc_client_id" "$oidc_client_secret" "$oidc_issuer_url"
     deploy_control_plane_ingress "$ingress_domain" "$ingress_external_ip"
   fi
 
   log "waiting for model-gateway"
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/model-gateway --timeout=180s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/model-gateway --timeout=180s
 
   update_portal_gateway_urls
   log "restarting portal so updated portal-settings take effect"
-  kubectl --context "$CP_CONTEXT" -n lots rollout restart deployment/portal
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/portal --timeout=120s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout restart deployment/portal
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/portal --timeout=120s
   log "waiting for ssh-gateway"
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/ssh-gateway --timeout=120s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/ssh-gateway --timeout=120s
   log "waiting for kube-gateway"
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/kube-gateway --timeout=120s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/kube-gateway --timeout=120s
   log "waiting for git-gateway"
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/git-gateway --timeout=120s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/git-gateway --timeout=120s
   log "waiting for build-gateway"
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/build-gateway --timeout=120s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/build-gateway --timeout=120s
   log "restarting internal-proxy so updated internal-proxy-settings take effect"
-  kubectl --context "$CP_CONTEXT" -n lots rollout restart deployment/internal-proxy
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/internal-proxy --timeout=120s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout restart deployment/internal-proxy
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/internal-proxy --timeout=120s
   wait_cred_provider_if_podcert_ready "$CP_CONTEXT"
   log "waiting for lots-updater"
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/lots-updater --timeout=120s
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/lots-updater --timeout=120s
   if declare -F record_lots_updater_installed_commit >/dev/null; then
     record_lots_updater_installed_commit "$CP_CONTEXT"
   fi
@@ -4504,10 +4883,10 @@ cmd_install_control_plane() {
     cp_session_reg="$(resolve_session_image_registry)"
     if is_in_cluster_zot_registry "$cp_session_reg"; then
       log "waiting for zot"
-      kubectl --context "$CP_CONTEXT" -n lots rollout status statefulset/zot --timeout=180s
+      kubectl --context "$CP_CONTEXT" -n lots-cp rollout status statefulset/zot --timeout=180s
       local -a seed_args=(
         --context "$CP_CONTEXT"
-        --tag "${SESSION_IMAGE_TAG:-v9}"
+        --tag "${SESSION_IMAGE_TAG:-v10}"
         --skip-if-exists
         --best-effort-addons
       )
@@ -4520,9 +4899,9 @@ cmd_install_control_plane() {
   fi
 
   local portal_ep="" caddy_ep="" ssh_ep="" resolved_broker_domain=""
-  ssh_ep="$(resolve_svc_endpoint "$CP_CONTEXT" lots ssh-gateway 2222 || true)"
+  ssh_ep="$(resolve_svc_endpoint "$CP_CONTEXT" lots-cp ssh-gateway 2222 || true)"
   if (( with_ingress )); then
-    caddy_ep="$(resolve_svc_endpoint "$CP_CONTEXT" lots caddy 443 || true)"
+    caddy_ep="$(resolve_svc_endpoint "$CP_CONTEXT" lots-cp caddy 443 || true)"
     resolved_broker_domain="$(resolve_effective_broker_domain "$ingress_domain")"
     printf 'https://%s\n' "$ingress_domain" >"$STATE_DIR/portal_endpoint"
     local grafana_line="" allowlist_note="admins only (manage in Admin -> Access)"
@@ -4545,14 +4924,14 @@ Control plane installed in context: ${CP_CONTEXT}
 Next: adopt broker clusters from Portal Admin -> Clusters (or attach manually via scripts/platform.sh install-broker).
 EOF
   else
-    portal_ep="$(resolve_svc_endpoint "$CP_CONTEXT" lots portal 80 || true)"
+    portal_ep="$(resolve_svc_endpoint "$CP_CONTEXT" lots-cp portal 80 || true)"
     if [[ -n "$portal_ep" ]]; then
       printf '%s\n' "$portal_ep" >"$STATE_DIR/portal_endpoint"
     fi
     cat <<EOF
 
 Control plane installed in context: ${CP_CONTEXT}
-  Portal UI:        ${portal_ep:+http://${portal_ep} (or }kubectl --context ${CP_CONTEXT} -n lots port-forward svc/portal 8080:80${portal_ep:+)}
+  Portal UI:        ${portal_ep:+http://${portal_ep} (or }kubectl --context ${CP_CONTEXT} -n lots-cp port-forward svc/portal 8080:80${portal_ep:+)}
   SSH Gateway:      ${ssh_ep:-pending}
   Bootstrap admins: ${admin_emails}
 
@@ -4637,11 +5016,11 @@ maybe_bridge_substrate_otel() {
     return 0
   fi
   if (( colocated )) &&
-    kubectl --context "$CP_CONTEXT" -n lots get svc otel-collector >/dev/null 2>&1; then
-    bridge_substrate_otel_to_control_plane "http://otel-collector.lots.svc.cluster.local:4318"
+    kubectl --context "$CP_CONTEXT" -n otel-system get svc otel-collector >/dev/null 2>&1; then
+    bridge_substrate_otel_to_control_plane "http://otel-collector.otel-system.svc.cluster.local:4318"
   elif (( ! colocated )) &&
-    kubectl --context "$BROKER_CONTEXT" -n broker-gateway get svc broker-gateway-sandbox >/dev/null 2>&1; then
-    bridge_substrate_otel_to_control_plane "http://broker-gateway-sandbox.broker-gateway.svc.cluster.local:4318"
+    kubectl --context "$BROKER_CONTEXT" -n lots-broker-gateway get svc broker-gateway-sandbox >/dev/null 2>&1; then
+    bridge_substrate_otel_to_control_plane "http://broker-gateway-sandbox.lots-broker-gateway.svc.cluster.local:4318"
   fi
 }
 
@@ -4719,7 +5098,7 @@ cmd_install_substrate() {
   # ADR-014 / ADR-020 (L18): ALL brokers (remote and colocated) hold ZERO
   # SeaweedFS S3 credentials and route S3 traffic through
   # broker-gateway-sandbox:8333 -> Portal /cp/s3/* (bucket-scoped & re-signed).
-  local s3_url="http://broker-gateway-sandbox.broker-gateway.svc.cluster.local:8333"
+  local s3_url="http://broker-gateway-sandbox.lots-broker-gateway.svc.cluster.local:8333"
   printf 'broker-proxy\n' >"$bdir/s3_access_key"
   printf 'broker-proxy\n' >"$bdir/s3_secret_key"
   chmod 600 "$bdir/s3_access_key" "$bdir/s3_secret_key"
@@ -4729,7 +5108,7 @@ cmd_install_substrate() {
 
     log "provisioning SeaweedFS buckets snapshots-${bid} and microvm-assets on ${CP_CONTEXT}"
     sync_seaweedfs_config
-    kubectl --context "$CP_CONTEXT" -n lots rollout restart statefulset/seaweedfs
+    kubectl --context "$CP_CONTEXT" -n lots-cp rollout restart statefulset/seaweedfs
     wait_seaweedfs_ready
     create_seaweedfs_bucket "snapshots-${bid}"
     create_seaweedfs_bucket "microvm-assets"
@@ -4961,18 +5340,23 @@ else:
   kubectl --context "$BROKER_CONTEXT" -n ate-system rollout status deployment/ate-api-server --timeout=120s
   kubectl --context "$BROKER_CONTEXT" -n ate-system rollout status deployment/ate-controller --timeout=120s
   kubectl --context "$BROKER_CONTEXT" -n ate-system rollout status daemonset/atelet --timeout=120s
-  kubectl --context "$BROKER_CONTEXT" apply -f "$broker_substrate_dir/router-network-policy.yaml"
-  kubectl --context "$BROKER_CONTEXT" apply -f "$broker_substrate_dir/egress-network-policy.yaml"
+  if declare -F apply_k8s_annotated >/dev/null; then
+    apply_k8s_annotated "$BROKER_CONTEXT" <"$broker_substrate_dir/router-network-policy.yaml"
+    apply_k8s_annotated "$BROKER_CONTEXT" <"$broker_substrate_dir/egress-network-policy.yaml"
+  else
+    kubectl --context "$BROKER_CONTEXT" apply -f "$broker_substrate_dir/router-network-policy.yaml"
+    kubectl --context "$BROKER_CONTEXT" apply -f "$broker_substrate_dir/egress-network-policy.yaml"
+  fi
   harden_substrate_egress_envoy
-  if (( colocated )) && kubectl --context "$CP_CONTEXT" -n lots get deployment/cred-provider >/dev/null 2>&1; then
+  if (( colocated )) && kubectl --context "$CP_CONTEXT" -n lots-cp get deployment/cred-provider >/dev/null 2>&1; then
     local cred_avail=""
-    cred_avail="$(kubectl --context "$CP_CONTEXT" -n lots get deployment/cred-provider -o jsonpath='{.status.availableReplicas}')"
+    cred_avail="$(kubectl --context "$CP_CONTEXT" -n lots-cp get deployment/cred-provider -o jsonpath='{.status.availableReplicas}')"
     if [[ ! "$cred_avail" =~ ^[0-9]+$ ]] || (( cred_avail < 1 )); then
       log "restarting cred-provider so a fresh pod mounts podcert volumes without backoff"
-      kubectl --context "$CP_CONTEXT" -n lots rollout restart deployment/cred-provider
+      kubectl --context "$CP_CONTEXT" -n lots-cp rollout restart deployment/cred-provider
     fi
     log "waiting for cred-provider"
-    kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/cred-provider --timeout=120s
+    kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/cred-provider --timeout=120s
   fi
   if (( remote_broker )); then
     log "applying SandboxConfig/microvm pointing to s3://microvm-assets via broker-gateway-sandbox:8333"
@@ -4982,19 +5366,23 @@ else:
     stage_microvm_assets_seaweedfs "$sub_src" "$s3_url"
   fi
 
-  kubectl --context "$BROKER_CONTEXT" apply -f "$ROOT/k8s/broker/namespace.yaml"
+  if declare -F apply_k8s_annotated >/dev/null; then
+    apply_k8s_annotated "$BROKER_CONTEXT" <"$ROOT/k8s/broker/namespace.yaml"
+  else
+    kubectl --context "$BROKER_CONTEXT" apply -f "$ROOT/k8s/broker/namespace.yaml"
+  fi
   if declare -F sync_registry_pull_secrets >/dev/null; then
     sync_registry_pull_secrets "$BROKER_CONTEXT"
   fi
   if (( colocated )); then
     deploy_colocated_node_drain_sentinel "$CP_CONTEXT"
   fi
-  kubectl --context "$BROKER_CONTEXT" -n agent-sessions delete ciliumnetworkpolicy/block-internal-egress --ignore-not-found >/dev/null 2>&1 || true
-  if kubectl --context "$BROKER_CONTEXT" -n agent-sessions get workerpool/agents >/dev/null 2>&1; then
+  kubectl --context "$BROKER_CONTEXT" -n lots-sessions delete ciliumnetworkpolicy/block-internal-egress --ignore-not-found >/dev/null 2>&1 || true
+  if kubectl --context "$BROKER_CONTEXT" -n lots-sessions get workerpool/agents >/dev/null 2>&1; then
     log "draining legacy workerpool/agents on ${BROKER_CONTEXT}"
-    kubectl --context "$BROKER_CONTEXT" -n agent-sessions scale workerpool/agents --replicas=0 >/dev/null 2>&1 || true
+    kubectl --context "$BROKER_CONTEXT" -n lots-sessions scale workerpool/agents --replicas=0 >/dev/null 2>&1 || true
   fi
-  kubectl --context "$BROKER_CONTEXT" -n agent-sessions delete workerpool/agents --ignore-not-found --wait=true --timeout=120s
+  kubectl --context "$BROKER_CONTEXT" -n lots-sessions delete workerpool/agents --ignore-not-found --wait=true --timeout=120s
 
   local dedicated_workers=0 sessions_overlay="k8s/broker/sessions" effective_worker_replicas="${WORKER_REPLICAS:-1}"
   dedicated_workers="$(kubectl --context "$BROKER_CONTEXT" get nodes -l lots.dev/sandbox=microvm -o name 2>/dev/null | grep -c '^node/' || true)"
@@ -5009,7 +5397,7 @@ else:
   local WORKER_REPLICAS="$effective_worker_replicas"
   export WORKER_REPLICAS ATEWORKER_MICROVM_IMAGE
   render "$sessions_overlay" WORKER_REPLICAS ATEWORKER_MICROVM_IMAGE |
-    kubectl --context "$BROKER_CONTEXT" apply -f -
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$BROKER_CONTEXT"; else kubectl --context "$BROKER_CONTEXT" apply -f -; fi
   if [[ -z "${SESSION_IMAGE:-}" ]]; then
     load_images_env
   fi
@@ -5027,7 +5415,8 @@ cmd_uninstall_substrate() {
   ctx="$(resolve_broker_context "$bid")"
   [[ -n "$ctx" ]] || die "set BROKER_CONTEXT (or ensure $STATE_DIR/brokers/$bid/context exists)"
   log "deleting Substrate and session namespaces from ${ctx}"
-  kubectl --context "$ctx" delete namespace agent-sessions ate-system podcertificate-controller-system --ignore-not-found --wait=false
+  kubectl --context "$ctx" delete namespace lots-sessions ate-system podcertificate-controller-system --ignore-not-found --wait=false
+  delete_lots_owned_namespace "$ctx" agent-sessions --wait=false
   kubectl --context "$ctx" delete clustertrustbundles -l podcert.ate.dev/canarying --ignore-not-found >/dev/null 2>&1 || true
 }
 
@@ -5062,15 +5451,29 @@ cmd_install_taskd() {
 
   log "deploying taskd (${manifest_dir}) on ${target_ctx}"
   if (( ! standalone )); then
-    kubectl --context "$target_ctx" apply -f "$ROOT/k8s/broker/namespace.yaml"
+    if declare -F apply_k8s_annotated >/dev/null; then
+      apply_k8s_annotated "$target_ctx" <"$ROOT/k8s/broker/namespace.yaml"
+    else
+      kubectl --context "$target_ctx" apply -f "$ROOT/k8s/broker/namespace.yaml"
+    fi
     if declare -F sync_registry_pull_secrets >/dev/null; then
       sync_registry_pull_secrets "$target_ctx"
     fi
   fi
 
   export TASKD_IMAGE LOTS_RUNNER_VOLUME_IMAGE
-  render "$manifest_dir" TASKD_IMAGE LOTS_RUNNER_VOLUME_IMAGE |
-    kubectl --context "$target_ctx" apply -f -
+  if (( standalone )); then
+    render "$manifest_dir" TASKD_IMAGE LOTS_RUNNER_VOLUME_IMAGE |
+      kubectl --context "$target_ctx" apply -f -
+  else
+    render "$manifest_dir" TASKD_IMAGE LOTS_RUNNER_VOLUME_IMAGE |
+      if declare -F inject_deployment_control_plane_env_stdin >/dev/null; then
+        inject_deployment_control_plane_env_stdin taskd taskd lots-taskd
+      else
+        cat
+      fi |
+      if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$target_ctx"; else kubectl --context "$target_ctx" apply -f -; fi
+  fi
   if declare -F sync_registry_pull_secrets >/dev/null; then
     sync_registry_pull_secrets "$target_ctx"
   fi
@@ -5099,8 +5502,12 @@ cmd_uninstall_taskd() {
     ctx="$(resolve_broker_context "$bid")"
     [[ -n "$ctx" ]] || die "set BROKER_CONTEXT (or ensure $STATE_DIR/brokers/$bid/context exists)"
   fi
-  log "deleting taskd namespace from ${ctx}"
-  kubectl --context "$ctx" delete namespace taskd --ignore-not-found --wait=false
+  log "deleting lots-taskd namespace from ${ctx}"
+  kubectl --context "$ctx" delete namespace lots-taskd --ignore-not-found --wait=false
+  local legacy_ns=""
+  for legacy_ns in taskd lots-tasks ax-system; do
+    delete_lots_owned_namespace "$ctx" "$legacy_ns" --wait=false
+  done
 }
 
 render_broker_gateway_bootstrap() {
@@ -5142,14 +5549,14 @@ patches:
     kind: Service
     metadata:
       name: broker-gateway-webhook
-      namespace: broker-gateway
+      namespace: lots-broker-gateway
     $patch: delete
 - patch: |-
     apiVersion: apps/v1
     kind: Deployment
     metadata:
       name: broker-gateway
-      namespace: broker-gateway
+      namespace: lots-broker-gateway
     spec:
       template:
         spec:
@@ -5203,7 +5610,7 @@ cmd_install_broker_gateway() {
     local effective_broker_domain=""
     effective_broker_domain="$(resolve_effective_broker_domain "${PORTAL_DOMAIN:-}")"
     if [[ -z "$effective_broker_domain" && -n "${CP_CONTEXT:-}" ]]; then
-      effective_broker_domain="$(kubectl --context "$CP_CONTEXT" -n lots get configmap portal-settings -o jsonpath='{.data.BROKER_DOMAIN}' 2>/dev/null || true)"
+      effective_broker_domain="$(kubectl --context "$CP_CONTEXT" -n lots-cp get configmap portal-settings -o jsonpath='{.data.BROKER_DOMAIN}' 2>/dev/null || true)"
       if [[ -n "$effective_broker_domain" ]]; then
         effective_broker_domain="$(validate_ingress_value domain "$effective_broker_domain")"
       fi
@@ -5250,9 +5657,9 @@ print(host)
 
   local portal_upstream_ip="${PORTAL_UPSTREAM_IP:-}" host_aliases_patch=""
   if (( colocated )) && [[ -z "$portal_upstream_ip" ]] && [[ -n "$portal_upstream_host" ]]; then
-    if ! portal_upstream_ip="$(kubectl --context "$CP_CONTEXT" -n lots get svc caddy -o jsonpath='{.spec.clusterIP}' 2>/dev/null)" ||
+    if ! portal_upstream_ip="$(kubectl --context "$CP_CONTEXT" -n lots-cp get svc caddy -o jsonpath='{.spec.clusterIP}' 2>/dev/null)" ||
       [[ -z "$portal_upstream_ip" || "$portal_upstream_ip" == "None" ]]; then
-      die "colocated broker-gateway requires Caddy's TLS 1.3 ${portal_upstream_host} vhost (svc/caddy ClusterIP missing in namespace lots on ${CP_CONTEXT}); run 'scripts/platform.sh install-local --with-ingress' or 'scripts/platform.sh install-ingress', or set PORTAL_UPSTREAM_URL and PORTAL_UPSTREAM_IP"
+      die "colocated broker-gateway requires Caddy's TLS 1.3 ${portal_upstream_host} vhost (svc/caddy ClusterIP missing in namespace lots-cp on ${CP_CONTEXT}); run 'scripts/platform.sh install-local --with-ingress' or 'scripts/platform.sh install-ingress', or set PORTAL_UPSTREAM_URL and PORTAL_UPSTREAM_IP"
     fi
   fi
   if [[ -n "$portal_upstream_ip" && -n "$portal_upstream_host" ]]; then
@@ -5293,23 +5700,29 @@ print(json.dumps({"spec": {"template": {"spec": {"hostAliases": [{"ip": ip, "hos
   else
     log "deploying broker-gateway on ${BROKER_CONTEXT} (ADR-014 ES256 + TLS 1.3)"
   fi
-  kubectl --context "$BROKER_CONTEXT" apply -f "$ROOT/k8s/broker/namespace.yaml"
+  if declare -F apply_k8s_annotated >/dev/null; then
+    apply_k8s_annotated "$BROKER_CONTEXT" <"$ROOT/k8s/broker/namespace.yaml"
+  else
+    kubectl --context "$BROKER_CONTEXT" apply -f "$ROOT/k8s/broker/namespace.yaml"
+  fi
   if declare -F sync_registry_pull_secrets >/dev/null; then
     sync_registry_pull_secrets "$BROKER_CONTEXT"
   fi
-  kubectl --context "$BROKER_CONTEXT" -n broker-gateway create secret generic broker-gateway-signing-key \
+  kubectl --context "$BROKER_CONTEXT" -n lots-broker-gateway create secret generic broker-gateway-signing-key \
     --from-file="signing.key=$bdir/signing.key" \
-    --dry-run=client -o yaml | kubectl --context "$BROKER_CONTEXT" apply -f -
+    --dry-run=client -o yaml |
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$BROKER_CONTEXT"; else kubectl --context "$BROKER_CONTEXT" apply -f -; fi
   if [[ -n "$portal_ca_file" ]]; then
-    kubectl --context "$BROKER_CONTEXT" -n broker-gateway create configmap portal-ca \
+    kubectl --context "$BROKER_CONTEXT" -n lots-broker-gateway create configmap portal-ca \
       --from-file="ca.crt=$portal_ca_file" \
-      --dry-run=client -o yaml | kubectl --context "$BROKER_CONTEXT" apply -f -
+      --dry-run=client -o yaml |
+      if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$BROKER_CONTEXT"; else kubectl --context "$BROKER_CONTEXT" apply -f -; fi
   fi
-  kubectl --context "$BROKER_CONTEXT" -n broker-gateway delete secret broker-gateway-auth --ignore-not-found >/dev/null
+  kubectl --context "$BROKER_CONTEXT" -n lots-broker-gateway delete secret broker-gateway-auth --ignore-not-found >/dev/null
 
   local broker_ep_cfg="${BROKER_ENDPOINT_URL:-}"
   if [[ -z "$broker_ep_cfg" ]] && (( colocated )); then
-    broker_ep_cfg="https://broker-gateway.broker-gateway.svc.cluster.local:443"
+    broker_ep_cfg="https://broker-gateway.lots-broker-gateway.svc.cluster.local:443"
   fi
   if (( ! colocated && ! bootstrap )); then
     if declare -F ensure_atelet_registry_auth >/dev/null && kubectl --context "$BROKER_CONTEXT" get ns ate-system >/dev/null 2>&1; then
@@ -5325,23 +5738,23 @@ print(json.dumps({"spec": {"template": {"spec": {"hostAliases": [{"ip": ip, "hos
     # succeeds before render_broker_gateway_bootstrap deletes webhook objects.
     BROKER_WEBHOOK_CA_B64="Cg==" render "k8s/broker/broker-gateway" BROKER_ID BROKER_GATEWAY_IMAGE BROKER_WEBHOOK_CA_B64 |
       render_broker_gateway_bootstrap |
-      kubectl --context "$BROKER_CONTEXT" apply -f -
+      if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$BROKER_CONTEXT"; else kubectl --context "$BROKER_CONTEXT" apply -f -; fi
   else
     resolve_broker_servicedns_webhook_ca_b64 "$BROKER_CONTEXT"
     export BROKER_WEBHOOK_CA_B64
     render "k8s/broker/broker-gateway" BROKER_ID BROKER_GATEWAY_IMAGE BROKER_WEBHOOK_CA_B64 |
-      kubectl --context "$BROKER_CONTEXT" apply -f -
+      if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$BROKER_CONTEXT"; else kubectl --context "$BROKER_CONTEXT" apply -f -; fi
     local bootstrap_jsonpath='{.spec.template.spec.containers[?(@.name=="broker-gateway")].env[?(@.name=="BROKER_BOOTSTRAP_MODE")].name}'
     local lingering_bootstrap=""
-    if ! lingering_bootstrap="$(kubectl --context "$BROKER_CONTEXT" -n broker-gateway get deployment/broker-gateway \
+    if ! lingering_bootstrap="$(kubectl --context "$BROKER_CONTEXT" -n lots-broker-gateway get deployment/broker-gateway \
       -o "jsonpath=${bootstrap_jsonpath}")"; then
       die "failed to inspect deployment/broker-gateway for BROKER_BOOTSTRAP_MODE on ${BROKER_CONTEXT}"
     fi
     if [[ -n "$lingering_bootstrap" ]]; then
-      kubectl --context "$BROKER_CONTEXT" -n broker-gateway set env deployment/broker-gateway \
+      kubectl --context "$BROKER_CONTEXT" -n lots-broker-gateway set env deployment/broker-gateway \
         -c broker-gateway BROKER_BOOTSTRAP_MODE- ||
         die "failed to remove BROKER_BOOTSTRAP_MODE from deployment/broker-gateway on ${BROKER_CONTEXT}"
-      if ! lingering_bootstrap="$(kubectl --context "$BROKER_CONTEXT" -n broker-gateway get deployment/broker-gateway \
+      if ! lingering_bootstrap="$(kubectl --context "$BROKER_CONTEXT" -n lots-broker-gateway get deployment/broker-gateway \
         -o "jsonpath=${bootstrap_jsonpath}")"; then
         die "failed to re-check deployment/broker-gateway for BROKER_BOOTSTRAP_MODE on ${BROKER_CONTEXT}"
       fi
@@ -5350,15 +5763,15 @@ print(json.dumps({"spec": {"template": {"spec": {"hostAliases": [{"ip": ip, "hos
     fi
   fi
   if [[ -n "$host_aliases_patch" ]]; then
-    kubectl --context "$BROKER_CONTEXT" -n broker-gateway patch deployment broker-gateway --type merge \
+    kubectl --context "$BROKER_CONTEXT" -n lots-broker-gateway patch deployment broker-gateway --type merge \
       --patch "$host_aliases_patch"
   fi
   if declare -F sync_registry_pull_secrets >/dev/null; then
     sync_registry_pull_secrets "$BROKER_CONTEXT"
   fi
   if (( bootstrap )); then
-    kubectl --context "$BROKER_CONTEXT" -n broker-gateway rollout restart deployment/broker-gateway
-    kubectl --context "$BROKER_CONTEXT" -n broker-gateway rollout status deployment/broker-gateway --timeout=120s
+    kubectl --context "$BROKER_CONTEXT" -n lots-broker-gateway rollout restart deployment/broker-gateway
+    kubectl --context "$BROKER_CONTEXT" -n lots-broker-gateway rollout status deployment/broker-gateway --timeout=120s
     log "broker-gateway bootstrap ready for ${bid} on ${BROKER_CONTEXT} (PG tunnels :5432/:5433 active)"
     return 0
   fi
@@ -5370,7 +5783,7 @@ print(json.dumps({"spec": {"template": {"spec": {"hostAliases": [{"ip": ip, "hos
     broker_ep="${BROKER_ENDPOINT_URL#https://}"
     broker_ep="${broker_ep%%/*}"
   elif (( colocated )); then
-    broker_ep="broker-gateway.broker-gateway.svc.cluster.local:443"
+    broker_ep="broker-gateway.lots-broker-gateway.svc.cluster.local:443"
   else
     local node_ip=""
     if declare -F resolve_local_node_ip >/dev/null; then
@@ -5393,39 +5806,48 @@ print(json.dumps({"spec": {"template": {"spec": {"hostAliases": [{"ip": ip, "hos
   fi
 
   maybe_patch_broker_gateway_otlp "$colocated"
+  local applied_broker_otel=0
   if (( ! colocated )) && [[ -n "${PORTAL_UPSTREAM_URL:-}" ]]; then
     log "deploying broker-local otel-collector, internal-proxy, and node-drain-sentinel on ${BROKER_CONTEXT}"
     export BROKER_ID OTEL_COLLECTOR_IMAGE INTERNAL_PROXY_IMAGE LOTS_AGENT_IMAGE
-    render "k8s/broker/otel-collector" BROKER_ID OTEL_COLLECTOR_IMAGE |
-      kubectl --context "$BROKER_CONTEXT" apply -f -
+    if declare -F has_colocated_cp_otel >/dev/null && has_colocated_cp_otel "$BROKER_CONTEXT"; then
+      log "skipping broker otel-collector apply on ${BROKER_CONTEXT}: colocated cp-otel workload detected in otel-system/otel-logs"
+    else
+      render "k8s/broker/otel-collector" BROKER_ID OTEL_COLLECTOR_IMAGE |
+        if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$BROKER_CONTEXT"; else kubectl --context "$BROKER_CONTEXT" apply -f -; fi
+      applied_broker_otel=1
+    fi
     if [[ -n "${INTERNAL_PROXY_IMAGE:-}" ]]; then
-      kubectl --context "$BROKER_CONTEXT" -n broker-gateway create configmap internal-proxy-settings \
+      kubectl --context "$BROKER_CONTEXT" -n lots-broker-gateway create configmap internal-proxy-settings \
         --from-literal="INTERNAL_ALLOWED_CIDRS=${INTERNAL_ALLOWED_CIDRS}" \
         --from-literal="INTERNAL_DENIED_CIDRS=${INTERNAL_DENIED_CIDRS}" \
         --from-literal="CLUSTER_POD_CIDR=${CLUSTER_POD_CIDR}" \
         --from-literal="CLUSTER_SERVICE_CIDR=${CLUSTER_SERVICE_CIDR}" \
-        --dry-run=client -o yaml | kubectl --context "$BROKER_CONTEXT" apply -f -
+        --dry-run=client -o yaml |
+        if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$BROKER_CONTEXT"; else kubectl --context "$BROKER_CONTEXT" apply -f -; fi
       render "k8s/broker/internal-proxy" INTERNAL_PROXY_IMAGE |
-        kubectl --context "$BROKER_CONTEXT" apply -f -
+        if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$BROKER_CONTEXT"; else kubectl --context "$BROKER_CONTEXT" apply -f -; fi
     fi
     if [[ -n "${LOTS_AGENT_IMAGE:-}" ]]; then
       render "k8s/broker/node-drain-sentinel" LOTS_AGENT_IMAGE |
-        kubectl --context "$BROKER_CONTEXT" apply -f -
+        if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$BROKER_CONTEXT"; else kubectl --context "$BROKER_CONTEXT" apply -f -; fi
     fi
     if declare -F sync_registry_pull_secrets >/dev/null; then
       sync_registry_pull_secrets "$BROKER_CONTEXT"
     fi
     patch_broker_gateway_otlp "$BROKER_CONTEXT" "http://otel-collector.otel-system.svc.cluster.local:4318"
   fi
-  kubectl --context "$BROKER_CONTEXT" -n broker-gateway rollout restart deployment/broker-gateway
-  kubectl --context "$BROKER_CONTEXT" -n broker-gateway rollout status deployment/broker-gateway --timeout=120s
+  kubectl --context "$BROKER_CONTEXT" -n lots-broker-gateway rollout restart deployment/broker-gateway
+  kubectl --context "$BROKER_CONTEXT" -n lots-broker-gateway rollout status deployment/broker-gateway --timeout=120s
   if (( ! colocated )) && [[ -n "${PORTAL_UPSTREAM_URL:-}" ]]; then
-    kubectl --context "$BROKER_CONTEXT" -n otel-system rollout status deployment/otel-collector --timeout=120s
+    if (( applied_broker_otel )); then
+      kubectl --context "$BROKER_CONTEXT" -n otel-system rollout status deployment/otel-collector --timeout=120s
+    fi
     if [[ -n "${INTERNAL_PROXY_IMAGE:-}" ]]; then
-      kubectl --context "$BROKER_CONTEXT" -n broker-gateway rollout status deployment/internal-proxy --timeout=120s
+      kubectl --context "$BROKER_CONTEXT" -n lots-broker-gateway rollout status deployment/internal-proxy --timeout=120s
     fi
     if [[ -n "${LOTS_AGENT_IMAGE:-}" ]]; then
-      kubectl --context "$BROKER_CONTEXT" -n broker-gateway rollout status daemonset/node-drain-sentinel --timeout=120s
+      kubectl --context "$BROKER_CONTEXT" -n lots-broker-gateway rollout status daemonset/node-drain-sentinel --timeout=120s
     fi
   fi
 
@@ -5438,7 +5860,7 @@ print(json.dumps({"spec": {"template": {"spec": {"hostAliases": [{"ip": ip, "hos
   fi
 
   [[ -n "$CP_CONTEXT" ]] || die "set CP_CONTEXT (control-plane kubectl context) to enroll broker"
-  if kubectl --context "$CP_CONTEXT" -n lots get statefulset seaweedfs >/dev/null 2>&1; then
+  if kubectl --context "$CP_CONTEXT" -n lots-cp get statefulset seaweedfs >/dev/null 2>&1; then
     wait_seaweedfs_ready
   fi
   log "provisioning databases and enrolling ${bid} (${broker_ep}) ES256 public key into broker_allowlist (${CP_CONTEXT})"
@@ -5454,8 +5876,9 @@ cmd_uninstall_broker_gateway() {
   local ctx
   ctx="$(resolve_broker_context "$bid")"
   [[ -n "$ctx" ]] || die "set BROKER_CONTEXT (or ensure $STATE_DIR/brokers/$bid/context exists)"
-  log "deleting broker-gateway namespace from ${ctx}"
-  kubectl --context "$ctx" delete namespace broker-gateway --ignore-not-found --wait=false
+  log "deleting lots-broker-gateway namespace from ${ctx}"
+  kubectl --context "$ctx" delete namespace lots-broker-gateway --ignore-not-found --wait=false
+  delete_lots_owned_namespace "$ctx" broker-gateway --wait=false
 }
 
 cmd_install_broker() {
@@ -5510,12 +5933,12 @@ cmd_install_local() {
   [[ -n "$CP_CONTEXT" ]] || die "set CP_CONTEXT (e.g. lots-local)"
   log "single-machine combined install: control plane + co-located broker in ${CP_CONTEXT}"
   BROKER_CONTEXT="$CP_CONTEXT" cmd_install_control_plane "$@"
-  patch_from_template "$CP_CONTEXT" lots configmap/portal-settings merge \
+  patch_from_template "$CP_CONTEXT" lots-cp configmap/portal-settings merge \
     "$cp_patches/portal-settings-gateway.yaml.tmpl" \
-    "MODEL_GATEWAY_URL=http://model-gateway.lots.svc.cluster.local" \
-    "SESSION_OTEL_ENDPOINT=http://model-gateway.lots.svc.cluster.local/otlp"
-  kubectl --context "$CP_CONTEXT" -n lots rollout restart deployment/portal
-  kubectl --context "$CP_CONTEXT" -n lots rollout status deployment/portal --timeout=120s
+    "MODEL_GATEWAY_URL=http://model-gateway.lots-cp.svc.cluster.local" \
+    "SESSION_OTEL_ENDPOINT=http://model-gateway.lots-cp.svc.cluster.local/otlp"
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout restart deployment/portal
+  kubectl --context "$CP_CONTEXT" -n lots-cp rollout status deployment/portal --timeout=120s
   BROKER_CONTEXT="$CP_CONTEXT" cmd_install_broker "local"
 }
 
@@ -5540,7 +5963,7 @@ cmd_prepare_broker() {
   if (( enrolled )); then
     local already_full=0 bg_dep_json=""
     if [[ -n "${BROKER_CONTEXT:-}" ]]; then
-      if bg_dep_json="$(kubectl --context "$BROKER_CONTEXT" -n broker-gateway get deployment/broker-gateway -o json 2>/dev/null)"; then
+      if bg_dep_json="$(kubectl --context "$BROKER_CONTEXT" -n lots-broker-gateway get deployment/broker-gateway -o json 2>/dev/null)"; then
         if python3 -c '
 import json, sys
 dep = json.loads(sys.stdin.read())
@@ -5584,7 +6007,7 @@ for env in bg.get("env") or []:
     broker_ep="${BROKER_ENDPOINT_URL#https://}"
     broker_ep="${broker_ep%%/*}"
   elif [[ -n "${CP_CONTEXT:-}" && "$CP_CONTEXT" == "${BROKER_CONTEXT:-}" && "${PORTAL_UPSTREAM_URL:-}" != https://* ]]; then
-    broker_ep="broker-gateway.broker-gateway.svc.cluster.local:443"
+    broker_ep="broker-gateway.lots-broker-gateway.svc.cluster.local:443"
   else
     local node_ip=""
     if declare -F resolve_local_node_ip >/dev/null; then
@@ -5640,12 +6063,12 @@ cmd_uninstall_broker() {
   local ctx
   ctx="$(resolve_broker_context "$bid")"
 
-  if [[ -n "$CP_CONTEXT" ]] && kubectl --context "$CP_CONTEXT" get ns lots >/dev/null 2>&1; then
+  if [[ -n "$CP_CONTEXT" ]] && kubectl --context "$CP_CONTEXT" get ns lots-cp >/dev/null 2>&1; then
     log "unenrolling ${bid} from broker_allowlist, dropping broker DBs, and revoking its SeaweedFS S3 key on control plane (${CP_CONTEXT})"
     local pg_check_rc=0 pg_check_err=""
-    pg_check_err="$(kubectl --context "$CP_CONTEXT" -n lots get statefulset portal-postgres 2>&1 >/dev/null)" || pg_check_rc=$?
+    pg_check_err="$(kubectl --context "$CP_CONTEXT" -n lots-cp get statefulset portal-postgres 2>&1 >/dev/null)" || pg_check_rc=$?
     if (( pg_check_rc == 0 )); then
-      if ! kubectl --context "$CP_CONTEXT" -n lots exec -i statefulset/portal-postgres -- \
+      if ! kubectl --context "$CP_CONTEXT" -n lots-cp exec -i statefulset/portal-postgres -- \
         psql -U portal_app -d portal -v ON_ERROR_STOP=1 -v bid="$bid" <<'SQL' >/dev/null
 DELETE FROM broker_allowlist WHERE broker_id = :'bid';
 DELETE FROM brokers WHERE broker_id = :'bid';
@@ -5676,7 +6099,7 @@ SQL
       rm -rf "$bdir"
     fi
     sync_seaweedfs_config
-    kubectl --context "$CP_CONTEXT" -n lots rollout restart statefulset/seaweedfs >/dev/null 2>&1 || true
+    kubectl --context "$CP_CONTEXT" -n lots-cp rollout restart statefulset/seaweedfs >/dev/null 2>&1 || true
     wait_seaweedfs_ready >/dev/null 2>&1 || true
   elif [[ -d "$bdir" ]]; then
     rm -rf "$bdir"
@@ -5684,7 +6107,13 @@ SQL
 
   if [[ -n "$ctx" ]]; then
     log "deleting sandbox-broker namespaces from ${ctx}"
-    kubectl --context "$ctx" delete namespace broker-gateway taskd lots-tasks agent-sessions ate-system podcertificate-controller-system --ignore-not-found --wait=false
+    kubectl --context "$ctx" delete namespace \
+      lots-broker-gateway lots-taskd lots-sessions ate-system podcertificate-controller-system \
+      --ignore-not-found --wait=false
+    local legacy_ns=""
+    for legacy_ns in broker-gateway taskd lots-tasks agent-sessions ax-system; do
+      delete_lots_owned_namespace "$ctx" "$legacy_ns" --wait=false
+    done
     kubectl --context "$ctx" delete clustertrustbundles -l podcert.ate.dev/canarying --ignore-not-found >/dev/null 2>&1 || true
   fi
   log "sandbox broker ${bid} uninstalled"
@@ -5693,7 +6122,7 @@ SQL
 cmd_uninstall_control_plane() {
   need_cmd kubectl
   [[ -n "$CP_CONTEXT" ]] || die "set CP_CONTEXT"
-  log "deleting control-plane namespaces lots and lots-builders from ${CP_CONTEXT}"
+  log "deleting control-plane namespaces lots-cp, lots-builders, grafana, otel-system, and otel-logs from ${CP_CONTEXT}"
   kubectl --context "$CP_CONTEXT" delete \
     validatingadmissionpolicybinding/lots-builders-pod-hardening-binding \
     validatingadmissionpolicy/lots-builders-pod-hardening \
@@ -5710,7 +6139,11 @@ cmd_uninstall_control_plane() {
       clusterrole/lots-k8s-readonly clusterrolebinding/lots-k8s-readonly \
       clusterrolebinding/lots-k8s-admin
   fi
-  kubectl --context "$CP_CONTEXT" delete namespace lots lots-builders --ignore-not-found
+  kubectl --context "$CP_CONTEXT" delete namespace lots-cp lots-builders --ignore-not-found
+  local shared_ns=""
+  for shared_ns in grafana otel-system otel-logs lots lots-logs; do
+    delete_lots_owned_namespace "$CP_CONTEXT" "$shared_ns"
+  done
   log "control plane uninstalled"
 }
 
@@ -5735,7 +6168,15 @@ cmd_status() {
   need_cmd kubectl
   echo "Control plane context: ${CP_CONTEXT:-unset}"
   if [[ -n "$CP_CONTEXT" ]]; then
-    kubectl --context "$CP_CONTEXT" -n lots get pods,svc 2>/dev/null || echo "  (not installed)"
+    kubectl --context "$CP_CONTEXT" -n lots-cp get pods,svc 2>/dev/null || echo "  (not installed)"
+    local obs_ns
+    for obs_ns in grafana otel-system otel-logs; do
+      if kubectl --context "$CP_CONTEXT" get namespace "$obs_ns" >/dev/null 2>&1; then
+        echo ""
+        echo "Observability namespace (${obs_ns}):"
+        kubectl --context "$CP_CONTEXT" -n "$obs_ns" get pods,svc 2>/dev/null || true
+      fi
+    done
   fi
   echo ""
   echo "Enrolled sandbox brokers (state dir):"
@@ -5769,7 +6210,7 @@ _fetch_cp_zot_portal_pw() {
   [[ ! -L "$out_file" ]] || die "refusing symlink Zot portal temp credential file: ${out_file}"
   if [[ -n "$ctx" ]] && command -v kubectl >/dev/null 2>&1; then
     local k_err_file="${out_file}.kerr"
-    b64="$(kubectl --context "$ctx" -n lots get secret zot-portal-auth -o jsonpath='{.data.portal-password}' 2>"$k_err_file")" || k_rc=$?
+    b64="$(kubectl --context "$ctx" -n lots-cp get secret zot-portal-auth -o jsonpath='{.data.portal-password}' 2>"$k_err_file")" || k_rc=$?
     k_err="$(tr '\n\r' '  ' <"$k_err_file" 2>/dev/null || true)"
     rm -f "$k_err_file"
   fi
@@ -5930,7 +6371,7 @@ _resolve_session_base_upstream_image() {
     _validate_oci_ref_token "install-session-image" "SESSION_BASE_UPSTREAM_IMAGE" "$val"
     local no_digest="${val%%@*}"
     local last_seg="${no_digest##*/}"
-    if [[ "$last_seg" == *":${tag}" ]] || { [[ "$last_seg" != *":"* ]] && [[ "$tag" == "${SESSION_IMAGE_TAG:-v9}" ]]; }; then
+    if [[ "$last_seg" == *":${tag}" ]] || { [[ "$last_seg" != *":"* ]] && [[ "$tag" == "${SESSION_IMAGE_TAG:-v10}" ]]; }; then
       if [[ "$val" != *@sha256:* ]]; then
         warn "SESSION_BASE_UPSTREAM_IMAGE '${val}' is not digest-pinned (@sha256:...)"
       fi
@@ -5957,7 +6398,7 @@ _zot_check_exists() {
     --check-exists \
     --host 127.0.0.1 \
     --port "$local_port" \
-    --server-name zot.lots.svc.cluster.local \
+    --server-name zot.lots-cp.svc.cluster.local \
     --ca-file "$ca_file" \
     --repo "$trepo" \
     --tag "$tag" \
@@ -5993,7 +6434,7 @@ _prepare_session_oci_tar() {
     fi
     if (( no_build )); then
       need_cmd docker
-      local local_ref="zot.lots.svc.cluster.local:5000/${repo}:${tag}"
+      local local_ref="zot.lots-cp.svc.cluster.local:5000/${repo}:${tag}"
       if ! docker image inspect "$local_ref" >/dev/null 2>&1; then
         local_ref="session-base:${tag}"
         docker image inspect "$local_ref" >/dev/null 2>&1 ||
@@ -6034,7 +6475,7 @@ _patch_portal_session_images() {
     return 0
   fi
   local cur_cm="" already_synced=""
-  cur_cm="$(kubectl --context "$ctx" -n lots get configmap portal-settings -o json 2>/dev/null || true)"
+  cur_cm="$(kubectl --context "$ctx" -n lots-cp get configmap portal-settings -o json 2>/dev/null || true)"
   if [[ -n "$cur_cm" ]]; then
     already_synced="$(python3 -c '
 import json, sys
@@ -6071,12 +6512,12 @@ if a_img:
 print(json.dumps({"data": data}))
 PY
 )"
-  log "patching ConfigMap/portal-settings in namespace lots (${ctx})"
-  kubectl --context "$ctx" -n lots patch configmap portal-settings --type merge -p "$cm_patch"
+  log "patching ConfigMap/portal-settings in namespace lots-cp (${ctx})"
+  kubectl --context "$ctx" -n lots-cp patch configmap portal-settings --type merge -p "$cm_patch"
   log "restarting Deployment/portal to pick up updated session image settings (${ctx})"
-  kubectl --context "$ctx" -n lots rollout restart deployment/portal
+  kubectl --context "$ctx" -n lots-cp rollout restart deployment/portal
   log "waiting for Deployment/portal rollout (${ctx})"
-  kubectl --context "$ctx" -n lots rollout status deployment/portal --timeout=180s
+  kubectl --context "$ctx" -n lots-cp rollout status deployment/portal --timeout=180s
 }
 
 _cleanup_install_session_image() {
@@ -6092,7 +6533,7 @@ _cleanup_install_session_image() {
 }
 
 cmd_install_session_image() {
-  local tag="${SESSION_IMAGE_TAG:-v9}" with_addons_explicit=0 no_addons_explicit=0
+  local tag="${SESSION_IMAGE_TAG:-v10}" with_addons_explicit=0 no_addons_explicit=0
   local addons_only=0 force_session_tag=0 build_base=0
   local image_arg="" repo="golden/session-base" ctx="${CP_CONTEXT:-}"
   local no_build=0 skip_if_exists=0 best_effort_addons=0 dry_run=0
@@ -6218,19 +6659,19 @@ cmd_install_session_image() {
       IFS=':' read -r mode trepo tkey <<<"$spec"
       if [[ "$mode" == "base" ]]; then
         if [[ -n "$image_arg" ]]; then
-          printf 'source=%s -> push zot.lots.svc.cluster.local:5000/%s:%s (%s)\n' "$image_arg" "$trepo" "$tag" "$tkey"
+          printf 'source=%s -> push zot.lots-cp.svc.cluster.local:5000/%s:%s (%s)\n' "$image_arg" "$trepo" "$tag" "$tkey"
         elif (( no_build )); then
-          printf 'docker save local session-base:%s -> push zot.lots.svc.cluster.local:5000/%s:%s (%s)\n' "$tag" "$trepo" "$tag" "$tkey"
+          printf 'docker save local session-base:%s -> push zot.lots-cp.svc.cluster.local:5000/%s:%s (%s)\n' "$tag" "$trepo" "$tag" "$tkey"
         elif (( build_base )); then
-          printf 'docker buildx build --platform linux/amd64 --provenance=false --output type=oci -> push zot.lots.svc.cluster.local:5000/%s:%s (%s)\n' "$trepo" "$tag" "$tkey"
+          printf 'docker buildx build --platform linux/amd64 --provenance=false --output type=oci -> push zot.lots-cp.svc.cluster.local:5000/%s:%s (%s)\n' "$trepo" "$tag" "$tkey"
         else
-          printf 'oci_push.py --from-registry %s -> mirror zot.lots.svc.cluster.local:5000/%s:%s (%s)\n' "$upstream_ref" "$trepo" "$tag" "$tkey"
+          printf 'oci_push.py --from-registry %s -> mirror zot.lots-cp.svc.cluster.local:5000/%s:%s (%s)\n' "$upstream_ref" "$trepo" "$tag" "$tkey"
         fi
       else
-        printf 'docker buildx build --platform linux/amd64 --provenance=false --target %s -f %s --output type=oci -> push zot.lots.svc.cluster.local:5000/%s:%s (%s)\n' "$mode" "$addons_df_hint" "$trepo" "$tag" "$tkey"
+        printf 'docker buildx build --platform linux/amd64 --provenance=false --target %s -f %s --output type=oci -> push zot.lots-cp.svc.cluster.local:5000/%s:%s (%s)\n' "$mode" "$addons_df_hint" "$trepo" "$tag" "$tkey"
       fi
     done
-    printf 'kubectl --context %q -n lots port-forward svc/zot <port>:5000 --address 127.0.0.1\n' "$ctx"
+    printf 'kubectl --context %q -n lots-cp port-forward svc/zot <port>:5000 --address 127.0.0.1\n' "$ctx"
     printf 'update %q and patch ConfigMap/portal-settings + Deployment/portal on %q\n' "$STATE_DIR/images.env" "$ctx"
     return 0
   fi
@@ -6255,7 +6696,7 @@ cmd_install_session_image() {
 
   local local_port=""
   local_port="$(_pick_free_local_port)"
-  kubectl --context "$ctx" -n lots port-forward svc/zot "${local_port}:5000" --address 127.0.0.1 >/dev/null 2>"$pf_log" &
+  kubectl --context "$ctx" -n lots-cp port-forward svc/zot "${local_port}:5000" --address 127.0.0.1 >/dev/null 2>"$pf_log" &
   _zot_pf_pid="$!"
   if ! _wait_local_tcp "$local_port" "$_zot_pf_pid"; then
     local pf_err=""
@@ -6288,7 +6729,7 @@ cmd_install_session_image() {
           --from-registry "$upstream_ref"
           --host 127.0.0.1
           --port "$local_port"
-          --server-name zot.lots.svc.cluster.local
+          --server-name zot.lots-cp.svc.cluster.local
           --ca-file "$ca_file"
           --repo "$trepo"
           --tag "$tag"
@@ -6337,7 +6778,7 @@ cmd_install_session_image() {
             --from-registry "$image_arg"
             --host 127.0.0.1
             --port "$local_port"
-            --server-name zot.lots.svc.cluster.local
+            --server-name zot.lots-cp.svc.cluster.local
             --ca-file "$ca_file"
             --repo "$trepo"
             --tag "$tag"
@@ -6352,12 +6793,12 @@ cmd_install_session_image() {
           fi
         else
           tar_in="$(_prepare_session_oci_tar "$mode" "${_zot_work_dir}/${mode}.tar" "$tag" "$image_arg" "$no_build" "$trepo")"
-          log "pushing ${trepo}:${tag} into CP Zot (verified TLS zot.lots.svc.cluster.local)"
+          log "pushing ${trepo}:${tag} into CP Zot (verified TLS zot.lots-cp.svc.cluster.local)"
           push_args=(
             --tar "$tar_in"
             --host 127.0.0.1
             --port "$local_port"
-            --server-name zot.lots.svc.cluster.local
+            --server-name zot.lots-cp.svc.cluster.local
             --ca-file "$ca_file"
             --repo "$trepo"
             --tag "$tag"
@@ -6376,7 +6817,7 @@ cmd_install_session_image() {
 
     [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] ||
       die "install-session-image: unexpected digest '${digest}' pushing ${trepo}:${tag}"
-    pinned="zot.lots.svc.cluster.local:5000/${trepo}:${tag}@${digest}"
+    pinned="zot.lots-cp.svc.cluster.local:5000/${trepo}:${tag}@${digest}"
     log "ready ${pinned}"
     _upsert_images_env_key "$STATE_DIR/images.env" "$tkey" "$pinned"
     case "$tkey" in
@@ -6389,7 +6830,7 @@ cmd_install_session_image() {
   _cleanup_install_session_image
   if [[ -n "$session_pinned" || -n "$chrome_pinned" || -n "$agents_pinned" ]]; then
     _patch_portal_session_images "$ctx" "$session_pinned" "$chrome_pinned" "$agents_pinned"
-    if kubectl --context "$ctx" get namespace agent-sessions >/dev/null 2>&1 && declare -F deploy_session_image_prepull >/dev/null; then
+    if kubectl --context "$ctx" get namespace lots-sessions >/dev/null 2>&1 && declare -F deploy_session_image_prepull >/dev/null; then
       (
         if [[ -n "$session_pinned" ]]; then SESSION_IMAGE="$session_pinned"; fi
         if [[ -n "$chrome_pinned" ]]; then SESSION_ADDON_CHROME_IMAGE="$chrome_pinned"; fi
@@ -6482,8 +6923,8 @@ cmd_build_golden_image() {
     if (( no_push )); then
       printf 'docker buildx build --platform %s --provenance=false -f %q --load -t %s:%s %q\n' "$plat" "$dockerfile" "$repo" "$tag" "$build_ctx"
     else
-      printf 'docker buildx build --platform %s --provenance=false -f %q --output type=oci %q -> push zot.lots.svc.cluster.local:5000/%s:%s\n' "$plat" "$dockerfile" "$build_ctx" "$repo" "$tag"
-      printf 'kubectl --context %q -n lots port-forward svc/zot <port>:5000 --address 127.0.0.1\n' "$ctx"
+      printf 'docker buildx build --platform %s --provenance=false -f %q --output type=oci %q -> push zot.lots-cp.svc.cluster.local:5000/%s:%s\n' "$plat" "$dockerfile" "$build_ctx" "$repo" "$tag"
+      printf 'kubectl --context %q -n lots-cp port-forward svc/zot <port>:5000 --address 127.0.0.1\n' "$ctx"
     fi
     return 0
   fi
@@ -6521,7 +6962,7 @@ cmd_build_golden_image() {
 
   local local_port=""
   local_port="$(_pick_free_local_port)"
-  kubectl --context "$ctx" -n lots port-forward svc/zot "${local_port}:5000" --address 127.0.0.1 >/dev/null 2>"$pf_log" &
+  kubectl --context "$ctx" -n lots-cp port-forward svc/zot "${local_port}:5000" --address 127.0.0.1 >/dev/null 2>"$pf_log" &
   _zot_pf_pid="$!"
   if ! _wait_local_tcp "$local_port" "$_zot_pf_pid"; then
     local pf_err=""
@@ -6533,7 +6974,7 @@ cmd_build_golden_image() {
     --tar "$tar_path"
     --host 127.0.0.1
     --port "$local_port"
-    --server-name zot.lots.svc.cluster.local
+    --server-name zot.lots-cp.svc.cluster.local
     --ca-file "$ca_file"
     --repo "$repo"
     --tag "$tag"
@@ -6547,7 +6988,7 @@ cmd_build_golden_image() {
   digest="$(python3 "$py_oci_push" "${push_args[@]}")"
   [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] ||
     die "build-golden-image: unexpected digest '${digest}' pushing ${repo}:${tag}"
-  pinned="zot.lots.svc.cluster.local:5000/${repo}:${tag}@${digest}"
+  pinned="zot.lots-cp.svc.cluster.local:5000/${repo}:${tag}@${digest}"
   _cleanup_install_session_image
   log "pushed custom golden image: ${pinned}"
   note "Select or promote ${pinned} in Portal Admin -> Golden Images -> Runtime Registry."
@@ -6555,7 +6996,7 @@ cmd_build_golden_image() {
 }
 
 cmd_publish_session_base() {
-  local tag="${SESSION_IMAGE_TAG:-v9}" image_arg="" force_session_tag=0
+  local tag="${SESSION_IMAGE_TAG:-v10}" image_arg="" force_session_tag=0
   local no_push=0 skip_login=0 dry_run=0
   while (( $# > 0 )); do
     case "$1" in
@@ -6713,6 +7154,13 @@ main() {
   local cmd="${1:-help}"
   shift || true
   case "$cmd" in
+    install-*|adopt-bundle|enroll-broker)
+      if declare -F export_control_plane_url >/dev/null; then
+        export_control_plane_url
+      fi
+      ;;
+  esac
+  case "$cmd" in
     build) cmd_build "$@" ;;
     publish-session-base) cmd_publish_session_base "$@" ;;
     install-session-image) cmd_install_session_image "$@" ;;
@@ -6765,7 +7213,7 @@ auths = {}
 if os.environ.get("INCLUDE_ZOT") == "1" and os.environ.get("ATELET_PW_FILE"):
     with open(os.environ["ATELET_PW_FILE"], encoding="utf-8") as f:
         atelet_pw = f.read().strip()
-    auths["zot.lots.svc.cluster.local:5000"] = {
+    auths["zot.lots-cp.svc.cluster.local:5000"] = {
         "auth": base64.b64encode(f"atelet-pull:{atelet_pw}".encode("utf-8")).decode("utf-8")
     }
 pull_user = os.environ.get("PULL_USER", "")
@@ -6860,19 +7308,20 @@ sync_registry_pull_secrets() {
   pull_tmp="$(umask 077 && mktemp "$STATE_DIR/secrets/.pull-json.XXXXXX")"
   chmod 0600 "$pull_tmp"
   build_registry_auth_json "$pull_tmp" "$pull_user" "$pull_pass" "$pull_file" "$reg_host" "$STATE_DIR/secrets/zot_atelet_pw" 0 "$extra_reg_host"
-  for ns in lots lots-builders lots-agent taskd broker-gateway ate-system agent-sessions; do
+  for ns in lots-cp lots-builders grafana otel-system otel-logs lots-agent lots-taskd lots-broker-gateway ate-system lots-sessions; do
     kubectl --context "$ctx" get ns "$ns" >/dev/null 2>&1 || continue
     kubectl --context "$ctx" -n "$ns" create secret generic lots-registry-pull \
       --from-file=.dockerconfigjson="$pull_tmp" \
       --type=kubernetes.io/dockerconfigjson \
-      --dry-run=client -o yaml | kubectl --context "$ctx" apply -f -
+      --dry-run=client -o yaml |
+      if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi
     local seed_sas=""
     case "$ns" in
-      lots) seed_sas="portal lots-podcert-signer model-gateway ssh-gateway kube-gateway git-gateway build-gateway internal-proxy cred-provider lots-updater" ;;
+      lots-cp) seed_sas="portal lots-podcert-signer model-gateway ssh-gateway kube-gateway git-gateway build-gateway internal-proxy cred-provider lots-updater" ;;
       lots-agent) seed_sas="lots-agent" ;;
-      taskd) seed_sas="taskd" ;;
-      broker-gateway) seed_sas="broker-gateway internal-proxy" ;;
-      agent-sessions) seed_sas="ateworker" ;;
+      lots-taskd) seed_sas="taskd" ;;
+      lots-broker-gateway) seed_sas="broker-gateway internal-proxy" ;;
+      lots-sessions) seed_sas="ateworker" ;;
     esac
     for sa in ${seed_sas}; do
       kubectl --context "$ctx" -n "$ns" get serviceaccount "$sa" >/dev/null 2>&1 || \
@@ -6992,7 +7441,7 @@ ensure_atelet_registry_auth() {
   fi
   mkdir -p "$STATE_DIR/tls"
   # ADR-028: colocated clusters (zot_ca_ctx == ctx) pull directly from CP
-  # lots/Service/zot backed by cp.podcert.lots.dev/identity
+  # lots-cp/Service/zot backed by cp.podcert.lots.dev/identity
   # (ClusterTrustBundle/cp.podcert.lots.dev:identity:live) and fail closed when
   # absent; remote brokers pull Zot images via CP HTTPS /v2/zot/* and only
   # append optional $STATE_DIR/tls/portal-ca.crt (when present) to sys_ca.
@@ -7025,7 +7474,8 @@ ensure_atelet_registry_auth() {
   prev_ca_rv="$(kubectl --context "$ctx" -n ate-system get configmap atelet-combined-ca -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || true)"
   kubectl --context "$ctx" -n ate-system create configmap atelet-combined-ca \
     --from-file=ca-certificates.crt="$STATE_DIR/tls/combined-ca.crt" \
-    --dry-run=client -o yaml | kubectl --context "$ctx" apply -f -
+    --dry-run=client -o yaml |
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi
   new_ca_rv="$(kubectl --context "$ctx" -n ate-system get configmap atelet-combined-ca -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || true)"
   if [[ -n "$new_ca_rv" && "$new_ca_rv" != "$prev_ca_rv" ]]; then
     if kubectl --context "$ctx" -n ate-system get daemonset/atelet >/dev/null 2>&1; then
@@ -7055,14 +7505,14 @@ with open(path, "r", encoding="utf-8") as fh:
 out = []
 for ln in lines:
     s = ln.strip()
-    if s.startswith("-") and s[1:].strip().strip("\"'") == "zot.lots.svc.cluster.local:5000":
+    if s.startswith("-") and s[1:].strip().strip("\"'") in ("zot.lots-cp.svc.cluster.local:5000", "zot.lots.svc.cluster.local:5000"):
         continue
     out.append(ln)
 rendered = "".join(out)
 for ln in out:
     code_part = ln.split("#", 1)[0].lower()
-    if "zot.lots.svc" in code_part:
-        sys.stderr.write("error: forbidden zot.lots.svc entry remained in remote cri-auth-config\n")
+    if "zot.lots-cp.svc" in code_part or "zot.lots.svc" in code_part:
+        sys.stderr.write("error: forbidden internal zot entry remained in remote cri-auth-config\n")
         sys.exit(1)
 with open(path, "w", encoding="utf-8") as fh:
     fh.write(rendered)
@@ -7165,14 +7615,16 @@ for k in auths:
   done
   if ! kubectl --context "$ctx" -n ate-system create secret generic lots-registry-auth \
     --from-file=auth.json="$auth_tmp" \
-    --dry-run=client -o yaml | kubectl --context "$ctx" apply -f -; then
+    --dry-run=client -o yaml |
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi; then
     exit 1
   fi
   rm -f "$auth_tmp"
   auth_tmp=""
   if ! kubectl --context "$ctx" -n ate-system create configmap lots-cri-auth-config \
     --from-file=config.yaml="$cri_tmp" \
-    --dry-run=client -o yaml | kubectl --context "$ctx" apply -f -; then
+    --dry-run=client -o yaml |
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi; then
     exit 1
   fi
   rm -f "$cri_tmp"
@@ -7183,22 +7635,26 @@ for k in auths:
 ensure_registry_credentials() {
   local ctx="$1"
 
-  kubectl --context "$ctx" apply -f "$ROOT/k8s/control-plane/namespace.yaml"
+  if declare -F apply_k8s_annotated >/dev/null; then
+    apply_k8s_annotated "$ctx" <"$ROOT/k8s/control-plane/namespace.yaml"
+  else
+    kubectl --context "$ctx" apply -f "$ROOT/k8s/control-plane/namespace.yaml"
+  fi
   ensure_secret_file "$STATE_DIR/secrets/s3_zot_access_key" 12
   ensure_secret_file "$STATE_DIR/secrets/s3_zot_secret_key" 24
   ensure_secret_file "$STATE_DIR/secrets/build_gateway_auth_token" 32
 
-  apply_secret_from_files "$ctx" lots zot-s3-creds \
+  apply_secret_from_files "$ctx" lots-cp zot-s3-creds \
     "access_key=$STATE_DIR/secrets/s3_zot_access_key" \
     "secret_key=$STATE_DIR/secrets/s3_zot_secret_key"
 
-  ensure_k8s_hex_secret "$ctx" lots build-gateway-auth-token token "$STATE_DIR/secrets/build_gateway_auth_token" 32
+  ensure_k8s_hex_secret "$ctx" lots-cp build-gateway-auth-token token "$STATE_DIR/secrets/build_gateway_auth_token" 32
 
   # ADR-028: CP Zot gets its leaf cert from cp.podcert.lots.dev/identity
   # PodCert (no static 10-year zot-ca/zot-tls generation). Remove any legacy
   # Secret/zot-ca-key left from pre-ADR-028 installs.
-  if ! kubectl --context "$ctx" -n lots delete secret zot-ca-key --ignore-not-found >/dev/null; then
-    die "failed to delete legacy secret/zot-ca-key in namespace lots on ${ctx}"
+  if ! kubectl --context "$ctx" -n lots-cp delete secret zot-ca-key --ignore-not-found >/dev/null; then
+    die "failed to delete legacy secret/zot-ca-key in namespace lots-cp on ${ctx}"
   fi
 
   if [[ ! -f "$STATE_DIR/secrets/zot_htpasswd" ]]; then
@@ -7234,19 +7690,23 @@ os.chmod(out, 0o600)
 ' || die "failed to generate zot htpasswd (install apache2-utils or python3-bcrypt)"
     fi
   fi
-  kubectl --context "$ctx" -n lots create secret generic zot-auth \
+  kubectl --context "$ctx" -n lots-cp create secret generic zot-auth \
     --from-file=htpasswd="$STATE_DIR/secrets/zot_htpasswd" \
-    --dry-run=client -o yaml | kubectl --context "$ctx" apply -f -
-  kubectl --context "$ctx" -n lots create secret generic zot-portal-auth \
+    --dry-run=client -o yaml |
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi
+  kubectl --context "$ctx" -n lots-cp create secret generic zot-portal-auth \
     --from-file=portal-password="$STATE_DIR/secrets/zot_portal_pw" \
-    --dry-run=client -o yaml | kubectl --context "$ctx" apply -f -
-  kubectl --context "$ctx" -n lots create secret generic zot-build-gateway-auth \
+    --dry-run=client -o yaml |
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi
+  kubectl --context "$ctx" -n lots-cp create secret generic zot-build-gateway-auth \
     --from-file=build-gateway-password="$STATE_DIR/secrets/zot_build_pw" \
-    --dry-run=client -o yaml | kubectl --context "$ctx" apply -f -
+    --dry-run=client -o yaml |
+    if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi
   if [[ -f "$STATE_DIR/secrets/zot_atelet_pw" ]]; then
-    kubectl --context "$ctx" -n lots create secret generic zot-atelet-auth \
+    kubectl --context "$ctx" -n lots-cp create secret generic zot-atelet-auth \
       --from-file=atelet-password="$STATE_DIR/secrets/zot_atelet_pw" \
-      --dry-run=client -o yaml | kubectl --context "$ctx" apply -f -
+      --dry-run=client -o yaml |
+      if declare -F apply_k8s_annotated >/dev/null; then apply_k8s_annotated "$ctx"; else kubectl --context "$ctx" apply -f -; fi
   fi
 
   ensure_atelet_registry_auth "$ctx"

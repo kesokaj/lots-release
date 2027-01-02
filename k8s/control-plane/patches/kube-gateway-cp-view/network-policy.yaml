@@ -15,7 +15,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: kube-gateway-cp-apiserver
-  namespace: lots
+  namespace: lots-cp
 spec:
   podSelector:
     matchLabels:

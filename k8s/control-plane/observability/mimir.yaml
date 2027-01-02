@@ -4,7 +4,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: mimir-config
-  namespace: lots
+  namespace: grafana
 data:
   mimir.yaml: |
     multitenancy_enabled: false
@@ -20,7 +20,7 @@ data:
       storage:
         backend: s3
         s3:
-          endpoint: seaweedfs-s3.lots.svc.cluster.local:8333
+          endpoint: seaweedfs-s3.lots-cp.svc.cluster.local:8333
           region: us-east-1
           bucket_name: obs-mimir
           # Lowercase braced names avoid deploy-time uppercase render() matching
@@ -74,7 +74,7 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: mimir
-  namespace: lots
+  namespace: grafana
   labels:
     app.kubernetes.io/name: mimir
 spec:
@@ -197,7 +197,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: mimir
-  namespace: lots
+  namespace: grafana
   labels:
     app.kubernetes.io/name: mimir
 spec:

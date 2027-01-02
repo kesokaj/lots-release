@@ -7,7 +7,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: otel-collector-gcp-egress
-  namespace: lots
+  namespace: otel-system
 spec:
   podSelector:
     matchLabels:

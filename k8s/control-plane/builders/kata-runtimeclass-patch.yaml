@@ -1,13 +1,13 @@
 # Optional strategic-merge patch enabling Kata Cloud Hypervisor microVM
 # isolation for per-atespace BuildKit builder pods spawned by build-gateway.
 # Apply on clusters with RuntimeClass/kata-clh installed:
-#   kubectl -n lots patch deployment build-gateway --type strategic \
+#   kubectl -n lots-cp patch deployment build-gateway --type strategic \
 #     --patch-file k8s/control-plane/builders/kata-runtimeclass-patch.yaml
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: build-gateway
-  namespace: lots
+  namespace: lots-cp
 spec:
   template:
     spec:

@@ -6,7 +6,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: taskd
-  namespace: taskd
+  namespace: lots-taskd
   labels:
     app.kubernetes.io/name: taskd
     app.kubernetes.io/part-of: lots
@@ -90,7 +90,7 @@ spec:
               key: SESSION_ADDON_IMAGE_VOLUMES
               optional: true
         - name: LEASE_NAMESPACE
-          value: taskd
+          value: lots-taskd
         - name: LEASE_NAME
           value: taskd-leader
         - name: POD_NAME
@@ -167,7 +167,7 @@ apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: taskd
-  namespace: taskd
+  namespace: lots-taskd
   labels:
     app.kubernetes.io/name: taskd
     app.kubernetes.io/part-of: lots

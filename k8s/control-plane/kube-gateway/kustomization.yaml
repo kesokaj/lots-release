@@ -5,3 +5,5 @@ resources:
 - deployment.yaml
 - pdb.yaml
 - service.yaml
+commonAnnotations:
+  lots.dev/managed-by: lots

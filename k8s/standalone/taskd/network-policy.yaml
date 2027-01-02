@@ -2,7 +2,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: default-deny
-  namespace: taskd
+  namespace: lots-taskd
 spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
@@ -11,19 +11,19 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: taskd
-  namespace: taskd
+  namespace: lots-taskd
 spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: taskd
   policyTypes: [Ingress, Egress]
-  # Fail-closed default: allow ingress on :8080 only from the taskd namespace.
-  # Standalone callers outside taskd explicitly apply an additive NetworkPolicy or patch.
+  # Fail-closed default: allow ingress on :8080 only from the lots-taskd namespace.
+  # Standalone callers outside lots-taskd explicitly apply an additive NetworkPolicy or patch.
   ingress:
   - from:
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: taskd
+          kubernetes.io/metadata.name: lots-taskd
     ports:
     - protocol: TCP
       port: 8080
@@ -67,16 +67,11 @@ spec:
       port: 443
     - protocol: TCP
       port: 8080
+  # OTel collector (OTLP HTTP) in unified otel-system (CP and broker, ADR-042).
   - to:
     - namespaceSelector:
         matchLabels:
           kubernetes.io/metadata.name: otel-system
-      podSelector:
-        matchLabels:
-          app.kubernetes.io/name: otel-collector
-    - namespaceSelector:
-        matchLabels:
-          kubernetes.io/metadata.name: lots
       podSelector:
         matchLabels:
           app.kubernetes.io/name: otel-collector

@@ -1,12 +1,14 @@
 # Strict ingress and egress isolation for opt-in local-wal-sync broker-postgres
 # in namespace ate-system (ADR-031). Allows TCP 5432 strictly from ate-system
 # ate-api-server pods, TCP 9187 metrics strictly from otel-system/otel-collector,
-# and egress strictly to kube-system DNS (:53) and broker-gateway/broker-gateway (:8333).
+# and egress strictly to kube-system DNS (:53) and lots-broker-gateway/broker-gateway (:8333).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: broker-postgres
   namespace: ate-system
+  annotations:
+    lots.dev/managed-by: lots
   labels:
     app: broker-postgres
     app.kubernetes.io/name: broker-postgres
@@ -50,7 +52,7 @@ spec:
   - to:
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: broker-gateway
+          kubernetes.io/metadata.name: lots-broker-gateway
       podSelector:
         matchLabels:
           app.kubernetes.io/name: broker-gateway

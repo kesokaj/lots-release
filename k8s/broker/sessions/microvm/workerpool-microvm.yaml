@@ -5,7 +5,7 @@ apiVersion: ate.dev/v1
 kind: WorkerPool
 metadata:
   name: microvm
-  namespace: agent-sessions
+  namespace: lots-sessions
   labels:
     workload: microvm
     lots.dev/sandbox: microvm

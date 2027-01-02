@@ -7,7 +7,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: lots-updater
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: lots-updater
     app.kubernetes.io/part-of: lots
@@ -49,7 +49,7 @@ spec:
         - name: HEALTH_LISTEN_ADDR
           value: ":8085"
         - name: PORTAL_URL
-          value: https://portal.lots.svc.cluster.local:8445
+          value: https://portal.lots-cp.svc.cluster.local:8445
         - name: CP_TLS_BUNDLE_FILE
           value: /run/lots-cp-tls/credential-bundle.pem
         - name: CP_TLS_CA_FILE
@@ -87,7 +87,7 @@ spec:
         - name: DOCKER_CONFIG_FILE
           value: /var/run/secrets/lots-registry-pull/.dockerconfigjson
         - name: KUBE_NAMESPACE
-          value: lots
+          value: lots-cp
         readinessProbe:
           httpGet:
             path: /readyz

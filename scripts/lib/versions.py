@@ -12,8 +12,10 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -37,9 +39,9 @@ Usage:
       Resolve immutable @sha256: multi-arch digests via OCI registry HTTP v2 API
       (with docker buildx imagetools fallback) and write them into versions.env,
       refreshing VERSIONS_LOCKED_DATE to today.
-      - Default (no KEY): pins any *_IMAGE missing @sha256: (and empty CILIUM_CLI_LINUX_AMD64_SHA256 / SUBSTRATE_COMMIT).
+      - Default (no KEY): pins any *_IMAGE missing @sha256: (and empty CILIUM_CLI_LINUX_{AMD64,ARM64}_SHA256 / METRICS_SERVER_COMPONENTS_SHA256 / SUBSTRATE_COMMIT).
       - With KEY...: re-resolves and updates the named keys.
-      - With --all: refreshes all *_IMAGE digests and CILIUM_CLI_LINUX_AMD64_SHA256.
+      - With --all: refreshes all *_IMAGE digests and CILIUM_CLI_LINUX_{AMD64,ARM64}_SHA256 / METRICS_SERVER_COMPONENTS_SHA256.
 
   scripts/versions.sh check [--file PATH]
       Live read-only upstream audit comparing versions.env against upstream
@@ -51,6 +53,9 @@ EXPECTED_KEYS = (
     "CILIUM_VERSION",
     "CILIUM_CLI_VERSION",
     "CILIUM_CLI_LINUX_AMD64_SHA256",
+    "CILIUM_CLI_LINUX_ARM64_SHA256",
+    "METRICS_SERVER_VERSION",
+    "METRICS_SERVER_COMPONENTS_SHA256",
     "LOCAL_PATH_PROVISIONER_VERSION",
     "LOCAL_PATH_PROVISIONER_IMAGE",
     "LOCAL_PATH_HELPER_IMAGE",
@@ -90,7 +95,15 @@ FORBIDDEN_SECRETS = {
     "KUBE_GATEWAY_TOKEN",
     "LOTS_UPDATER_TOKEN",
     "UPDATE_BUNDLE_SIGNING_KEY_FILE",
+    "GHCR_TOKEN",
 }
+CHECKSUM_PIN_KEYS = (
+    "CILIUM_CLI_LINUX_AMD64_SHA256",
+    "CILIUM_CLI_LINUX_ARM64_SHA256",
+    "METRICS_SERVER_COMPONENTS_SHA256",
+)
+MAX_SHA256SUM_BYTES = 4 * 1024
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 ACCEPT_MANIFESTS = ", ".join(
     (
         "application/vnd.oci.image.index.v1+json",
@@ -213,10 +226,19 @@ def resolve_oci_digest_http(registry, repo, tag):
                 realm = auth.get("realm")
                 if not realm:
                     raise RuntimeError(f"HTTP 401 without bearer realm from {url}") from exc
+                parsed_realm = urllib.parse.urlparse(realm)
+                reg_host = registry.split(":", 1)[0]
+                reg_is_local = reg_host in ("127.0.0.1", "localhost", "::1")
+                is_local_http = reg_is_local and parsed_realm.scheme == "http" and parsed_realm.hostname in ("127.0.0.1", "localhost", "::1")
+                if parsed_realm.scheme != "https" and not is_local_http:
+                    raise RuntimeError(f"refusing non-HTTPS WWW-Authenticate realm: {realm!r}") from exc
                 params = {k: auth[k] for k in ("service", "scope") if auth.get(k)}
                 tok_url = realm + ("&" if "?" in realm else "?") + urllib.parse.urlencode(params) if params else realm
                 with http_request(tok_url, headers={"User-Agent": USER_AGENT}) as tresp:
-                    tdata = json.loads(tresp.read().decode("utf-8"))
+                    traw = tresp.read(MAX_MANIFEST_BYTES + 1)
+                    if len(traw) > MAX_MANIFEST_BYTES:
+                        raise RuntimeError(f"token response from {realm} exceeded size limit") from exc
+                    tdata = json.loads(traw.decode("utf-8"))
                 token = tdata.get("token") or tdata.get("access_token")
                 if not token:
                     raise RuntimeError(f"no token returned from {realm}") from exc
@@ -239,9 +261,10 @@ def resolve_oci_digest(ref):
     try:
         return resolve_oci_digest_http(registry, repo, tag)
     except Exception as http_err:
-        if shutil.which("docker"):
+        docker_bin = shutil.which("docker")
+        if docker_bin:
             proc = subprocess.run(
-                ["docker", "buildx", "imagetools", "inspect", base],
+                [docker_bin, "buildx", "imagetools", "inspect", base],
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -257,8 +280,9 @@ GITHUB_TAG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 def github_json(api_path):
-    if shutil.which("gh"):
-        proc = subprocess.run(["gh", "api", "--", api_path], capture_output=True, text=True, timeout=20)
+    gh_bin = shutil.which("gh")
+    if gh_bin:
+        proc = subprocess.run([gh_bin, "api", "--", api_path], capture_output=True, text=True, timeout=20)
         if proc.returncode == 0 and proc.stdout.strip():
             return json.loads(proc.stdout)
     url = f"https://api.github.com/{api_path.lstrip('/')}"
@@ -287,14 +311,32 @@ def resolve_github_tag_commit(repo, tag):
     return sha
 
 
-def resolve_cilium_cli_sha256(cilium_cli_ver):
-    url = f"https://github.com/cilium/cilium-cli/releases/download/{cilium_cli_ver}/cilium-linux-amd64.tar.gz.sha256sum"
+def resolve_cilium_cli_sha256(cilium_cli_ver, arch="amd64"):
+    if not cilium_cli_ver or not SEMVER_V_RE.fullmatch(cilium_cli_ver):
+        raise RuntimeError(f"invalid CILIUM_CLI_VERSION: {cilium_cli_ver!r}")
+    if arch not in ("amd64", "arm64"):
+        raise RuntimeError(f"unsupported cilium-cli arch: {arch!r}")
+    url = f"https://github.com/cilium/cilium-cli/releases/download/{cilium_cli_ver}/cilium-linux-{arch}.tar.gz.sha256sum"
     with http_request(url, headers={"User-Agent": USER_AGENT}, timeout=20) as resp:
-        text = resp.read().decode("utf-8").strip()
+        raw = resp.read(MAX_SHA256SUM_BYTES + 1)
+    if len(raw) > MAX_SHA256SUM_BYTES:
+        raise RuntimeError(f"sha256sum response from {url} exceeded {MAX_SHA256SUM_BYTES} bytes")
+    text = raw.decode("utf-8").strip()
     sha = text.split()[0] if text else ""
     if not HEX64_RE.fullmatch(sha):
         raise RuntimeError(f"unexpected sha256sum from {url}: {text!r}")
     return sha
+
+
+def resolve_metrics_server_components_sha256(metrics_server_ver):
+    if not metrics_server_ver or not SEMVER_V_RE.fullmatch(metrics_server_ver):
+        raise RuntimeError(f"invalid METRICS_SERVER_VERSION: {metrics_server_ver!r}")
+    url = f"https://github.com/kubernetes-sigs/metrics-server/releases/download/{metrics_server_ver}/components.yaml"
+    with http_request(url, headers={"User-Agent": USER_AGENT}, timeout=20) as resp:
+        body = resp.read(MAX_MANIFEST_BYTES + 1)
+    if len(body) > MAX_MANIFEST_BYTES:
+        raise RuntimeError(f"components.yaml response from {url} exceeded {MAX_MANIFEST_BYTES} bytes")
+    return hashlib.sha256(body).hexdigest()
 
 
 def cmd_show(args):
@@ -364,6 +406,7 @@ def cmd_verify(args):
             "KUBERNETES_VERSION",
             "CILIUM_VERSION",
             "CILIUM_CLI_VERSION",
+            "METRICS_SERVER_VERSION",
             "LOCAL_PATH_PROVISIONER_VERSION",
             "SUBSTRATE_VERSION",
         ):
@@ -433,10 +476,19 @@ def rewrite_versions_file(path, updates):
                 out.append(f"{key}={updates[key]}{ending}")
                 continue
         out.append(raw)
-    tmp_path = f"{path}.tmp.{os.getpid()}"
-    with open(tmp_path, "w", encoding="utf-8") as fh:
-        fh.writelines(out)
-    os.replace(tmp_path, path)
+    orig_mode = stat.S_IMODE(os.stat(path).st_mode)
+    parent = os.path.dirname(os.path.abspath(path))
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=parent, prefix=".versions.", suffix=".tmp", delete=False) as fh:
+            tmp_path = fh.name
+            fh.writelines(out)
+        os.chmod(tmp_path, orig_mode)
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
 
 
 def cmd_pin(args):
@@ -458,22 +510,23 @@ def cmd_pin(args):
     if errors:
         raise SystemExit("\n".join(errors))
     known = set(data.keys())
+    pinnable_extra = (*CHECKSUM_PIN_KEYS, "SUBSTRATE_COMMIT")
     for key in target_keys:
         if key not in known:
             raise SystemExit(f"error: unknown key in {path}: {key}")
-        if not (key.endswith("_IMAGE") or key in ("CILIUM_CLI_LINUX_AMD64_SHA256", "SUBSTRATE_COMMIT")):
+        if not (key.endswith("_IMAGE") or key in pinnable_extra):
             raise SystemExit(f"error: {key} is not a pinnable image/checksum/commit key")
 
     if target_keys:
         to_resolve = list(dict.fromkeys(target_keys))
     elif pin_all:
-        to_resolve = [k for k, _, _ in entries if k.endswith("_IMAGE") or k == "CILIUM_CLI_LINUX_AMD64_SHA256"]
+        to_resolve = [k for k, _, _ in entries if k.endswith("_IMAGE") or k in CHECKSUM_PIN_KEYS]
     else:
         to_resolve = []
         for key, val, _ in entries:
             if key.endswith("_IMAGE") and not PINNED_IMAGE_RE.fullmatch(val):
                 to_resolve.append(key)
-            elif key == "CILIUM_CLI_LINUX_AMD64_SHA256" and not HEX64_RE.fullmatch(val):
+            elif key in CHECKSUM_PIN_KEYS and not HEX64_RE.fullmatch(val):
                 to_resolve.append(key)
             elif key == "SUBSTRATE_COMMIT" and not HEX40_RE.fullmatch(val):
                 to_resolve.append(key)
@@ -492,11 +545,17 @@ def cmd_pin(args):
             _, _, _, _, base = split_image_ref(cur)
             digest = resolve_oci_digest(cur)
             new_val = f"{base}@{digest}"
-        elif key == "CILIUM_CLI_LINUX_AMD64_SHA256":
+        elif key in ("CILIUM_CLI_LINUX_AMD64_SHA256", "CILIUM_CLI_LINUX_ARM64_SHA256"):
             cli_ver = data.get("CILIUM_CLI_VERSION", "")
             if not cli_ver:
                 raise SystemExit("error: CILIUM_CLI_VERSION is missing")
-            new_val = resolve_cilium_cli_sha256(cli_ver)
+            arch = "amd64" if key.endswith("_AMD64_SHA256") else "arm64"
+            new_val = resolve_cilium_cli_sha256(cli_ver, arch)
+        elif key == "METRICS_SERVER_COMPONENTS_SHA256":
+            ms_ver = data.get("METRICS_SERVER_VERSION", "")
+            if not ms_ver:
+                raise SystemExit("error: METRICS_SERVER_VERSION is missing")
+            new_val = resolve_metrics_server_components_sha256(ms_ver)
         elif key == "SUBSTRATE_COMMIT":
             sub_ver = data.get("SUBSTRATE_VERSION", "")
             if not sub_ver:
@@ -679,6 +738,7 @@ def cmd_check(args):
         lambda: check_kubernetes(data),
         lambda: check_simple_release("Cilium", data, "CILIUM_VERSION", "cilium/cilium"),
         lambda: check_simple_release("Cilium CLI", data, "CILIUM_CLI_VERSION", "cilium/cilium-cli"),
+        lambda: check_simple_release("metrics-server", data, "METRICS_SERVER_VERSION", "kubernetes-sigs/metrics-server"),
         lambda: check_image_release(
             "local-path-provisioner",
             data,

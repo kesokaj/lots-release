@@ -2,7 +2,7 @@ apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
   name: portal
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: portal
 spec:

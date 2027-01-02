@@ -4,13 +4,13 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: portal
-  namespace: lots
+  namespace: lots-cp
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: portal-pod-reader
-  namespace: lots
+  namespace: lots-cp
 rules:
 - apiGroups: [""]
   resources: [pods, events]
@@ -23,7 +23,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: portal-pod-reader
-  namespace: lots
+  namespace: lots-cp
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -31,13 +31,13 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: portal
-  namespace: lots
+  namespace: lots-cp
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: portal-seaweedfs-tuner
-  namespace: lots
+  namespace: lots-cp
 rules:
 - apiGroups: [""]
   resources: ["configmaps"]
@@ -52,7 +52,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: portal-seaweedfs-tuner
-  namespace: lots
+  namespace: lots-cp
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -60,7 +60,7 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: portal
-  namespace: lots
+  namespace: lots-cp
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -85,13 +85,13 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: portal
-  namespace: lots
+  namespace: lots-cp
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: portal
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: portal
 spec:
@@ -181,7 +181,7 @@ spec:
             fieldRef:
               fieldPath: status.podIP
         - name: SANDBOX_PORTAL_URL
-          value: http://portal-sandbox.lots.svc.cluster.local:8084
+          value: http://portal-sandbox.lots-cp.svc.cluster.local:8084
         - name: AX_GATEWAY_NAME
           value: lots-default
         - name: ACTOR_JWT_ISSUER
@@ -319,23 +319,23 @@ spec:
               key: token
               optional: true
         - name: CP_MODEL_GATEWAY_URL
-          value: http://model-gateway.lots.svc.cluster.local:80
+          value: http://model-gateway.lots-cp.svc.cluster.local:80
         - name: CP_GIT_GATEWAY_URL
-          value: http://git-gateway.lots.svc.cluster.local:8082
+          value: http://git-gateway.lots-cp.svc.cluster.local:8082
         - name: CP_BUILD_GATEWAY_URL
-          value: http://build-gateway.lots.svc.cluster.local:8083
+          value: http://build-gateway.lots-cp.svc.cluster.local:8083
         - name: CP_CRED_PROVIDER_URL
-          value: http://cred-provider.lots.svc.cluster.local:50052
+          value: http://cred-provider.lots-cp.svc.cluster.local:50052
         - name: CP_OTEL_URL
-          value: http://otel-collector.lots.svc.cluster.local:4318
+          value: http://otel-collector.otel-system.svc.cluster.local:4318
         - name: CP_S3_URL
-          value: https://seaweedfs-s3.lots.svc.cluster.local:8333
+          value: https://seaweedfs-s3.lots-cp.svc.cluster.local:8333
         - name: CP_S3_CA_FILE
           value: /etc/lots-cp-ca/trust-bundle.pem
         - name: CP_ZOT_URL
-          value: https://zot.lots.svc.cluster.local:5000
+          value: https://zot.lots-cp.svc.cluster.local:5000
         - name: SNAPSHOT_S3_ENDPOINT
-          value: https://seaweedfs-s3.lots.svc.cluster.local:8333
+          value: https://seaweedfs-s3.lots-cp.svc.cluster.local:8333
         - name: SNAPSHOT_S3_CA_FILE
           value: /etc/lots-cp-ca/trust-bundle.pem
         - name: SNAPSHOT_S3_REGION
@@ -351,13 +351,13 @@ spec:
               key: SNAPSHOT_FIDELITY
               optional: true
         - name: MODEL_GATEWAY_ADMIN_URL
-          value: http://model-gateway.lots.svc.cluster.local:8081
+          value: http://model-gateway.lots-cp.svc.cluster.local:8081
         - name: GIT_GATEWAY_URL
-          value: http://git-gateway.lots.svc.cluster.local:8082
+          value: http://git-gateway.lots-cp.svc.cluster.local:8082
         - name: BUILD_GATEWAY_URL
-          value: http://build-gateway.lots.svc.cluster.local:8083
+          value: http://build-gateway.lots-cp.svc.cluster.local:8083
         - name: INTERNAL_PROXY_URL
-          value: http://internal-proxy.lots.svc.cluster.local:8087
+          value: http://internal-proxy.lots-cp.svc.cluster.local:8087
         - name: INTERNAL_PROXY_AUTH_TOKEN_FILE
           value: /var/run/secrets/internal-proxy-auth/token
         - name: INTERNAL_ALLOWED_CIDRS
@@ -441,7 +441,7 @@ spec:
           value: ${DEFAULT_IMAGE_VISIBILITY}
 
         - name: TASK_IMAGE_REGISTRY_URL
-          value: https://zot.lots.svc.cluster.local:5000
+          value: https://zot.lots-cp.svc.cluster.local:5000
 
         readinessProbe:
           httpGet:
@@ -661,7 +661,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: portal
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: portal
 spec:
@@ -688,7 +688,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: portal-sandbox
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: portal
 spec:

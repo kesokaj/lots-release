@@ -2,7 +2,7 @@ apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: portal
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: portal
 spec:

@@ -20,7 +20,7 @@ atenet:
     # Upstream ate-setup derives --credential-provider-server-name by stripping
     # the port from address; .svc matches the servicedns.podcert.ate.dev SAN.
     # Routes strictly through broker-gateway-sandbox:50051 (ADR-014).
-    credentialProvider: '{"name":"lots","address":"broker-gateway-sandbox.broker-gateway.svc:50051"}'
+    credentialProvider: '{"name":"lots","address":"broker-gateway-sandbox.lots-broker-gateway.svc:50051"}'
 images:
   repo: ghcr.io/agent-substrate/substrate
   tag: ${SUBSTRATE_VERSION}
@@ -33,13 +33,13 @@ storage:
   transferGSAName: lots-seaweedfs-s3
 ateapi:
   authz:
-    bootstrapOwners: system:serviceaccount:taskd:taskd,system:serviceaccount:broker-gateway:broker-gateway
+    bootstrapOwners: system:serviceaccount:lots-taskd:taskd,system:serviceaccount:lots-broker-gateway:broker-gateway
   postgres:
     schema: ateapi
     poolMaxConns: "8"
     readWrite:
-      connectionString: "postgres://ate@broker-gateway-sandbox.broker-gateway.svc.cluster.local:5433/ate?sslmode=disable&pool_max_conn_lifetime=15m&pool_max_conn_idle_time=2m&pool_health_check_period=30s"
+      connectionString: "postgres://ate@broker-gateway-sandbox.lots-broker-gateway.svc.cluster.local:5433/ate?sslmode=disable&pool_max_conn_lifetime=15m&pool_max_conn_idle_time=2m&pool_health_check_period=30s"
       role: ate_${BROKER_DB_ID}_rw
     owner:
       role: ate_${BROKER_DB_ID}_owner
-ingressAllowedSPIFFEIDs: spiffe://cluster.local/ns/taskd/sa/taskd,spiffe://cluster.local/ns/broker-gateway/sa/broker-gateway
+ingressAllowedSPIFFEIDs: spiffe://cluster.local/ns/lots-taskd/sa/taskd,spiffe://cluster.local/ns/lots-broker-gateway/sa/broker-gateway

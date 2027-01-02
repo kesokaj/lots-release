@@ -5,13 +5,13 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: broker-gateway
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: broker-gateway-lease
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
 rules:
 - apiGroups: ["coordination.k8s.io"]
   resources: ["leases"]
@@ -21,7 +21,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: broker-gateway-lease
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -29,4 +29,4 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: broker-gateway
-  namespace: broker-gateway
+  namespace: lots-broker-gateway

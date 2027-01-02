@@ -7,7 +7,7 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: lots-updater
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: lots-updater
     app.kubernetes.io/part-of: lots
@@ -17,7 +17,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: lots-updater
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: lots-updater
     app.kubernetes.io/part-of: lots
@@ -55,7 +55,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: lots-updater
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: lots-updater
     app.kubernetes.io/part-of: lots
@@ -66,4 +66,4 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: lots-updater
-  namespace: lots
+  namespace: lots-cp

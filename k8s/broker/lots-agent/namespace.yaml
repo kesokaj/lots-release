@@ -4,6 +4,8 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: lots-agent
+  annotations:
+    lots.dev/managed-by: lots
   labels:
     app.kubernetes.io/part-of: lots
     pod-security.kubernetes.io/enforce: restricted

@@ -1,7 +1,7 @@
 # Merge patch enabling Loki, Mimir, and OTLP settings in ConfigMap/portal-settings when
 # observability is installed standalone after portal.
 data:
-  LOKI_URL: http://loki.lots.svc.cluster.local:3100
+  LOKI_URL: http://loki.grafana.svc.cluster.local:3100
   LOKI_SELECTOR: '{service_name="portal"}'
-  MIMIR_URL: http://mimir.lots.svc.cluster.local:9009
-  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.lots.svc.cluster.local:4318
+  MIMIR_URL: http://mimir.grafana.svc.cluster.local:9009
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.otel-system.svc.cluster.local:4318

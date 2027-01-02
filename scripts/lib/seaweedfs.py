@@ -20,8 +20,8 @@ import time
 import urllib.parse
 
 CP_PKI_CTB_NAME = "cp.podcert.lots.dev:identity:live"
-SEAWEEDFS_SNI_HOST = "seaweedfs-s3.lots.svc.cluster.local"
-DEFAULT_BROKER_JWKS_URI = "http://portal.lots.svc.cluster.local/internal/seaweedfs/jwks"
+SEAWEEDFS_SNI_HOST = "seaweedfs-s3.lots-cp.svc.cluster.local"
+DEFAULT_BROKER_JWKS_URI = "http://portal.lots-cp.svc.cluster.local/internal/seaweedfs/jwks"
 # SeaweedFS v4.59 OIDCProvider rejects non-URL issuer strings ("invalid issuer URL format").
 DEFAULT_BROKER_OIDC_ISSUER = "https://lots-portal"
 BROKER_OIDC_PROVIDER_NAME = "lots-portal-oidc"
@@ -156,6 +156,18 @@ def build_iam_identities(brokers_dir: str, secrets_dir: str) -> list[dict]:
     return identities
 
 
+def _ownership_annotations() -> dict[str, str]:
+    try:
+        from .k8s_helpers import ownership_annotations
+    except ImportError:
+        _dir = os.path.dirname(os.path.abspath(__file__))
+        if _dir not in sys.path:
+            sys.path.insert(0, _dir)
+        from k8s_helpers import ownership_annotations
+
+    return ownership_annotations()
+
+
 def cmd_iam_secret(args: list[str]) -> None:
     if len(args) != 2:
         raise SystemExit("usage: seaweedfs.py iam-secret <brokers_dir> <secrets_dir>")
@@ -164,7 +176,11 @@ def cmd_iam_secret(args: list[str]) -> None:
     secret = {
         "apiVersion": "v1",
         "kind": "Secret",
-        "metadata": {"name": "seaweedfs-s3-config", "namespace": "lots"},
+        "metadata": {
+            "name": "seaweedfs-s3-config",
+            "namespace": "lots-cp",
+            "annotations": _ownership_annotations(),
+        },
         "type": "Opaque",
         "data": {
             "s3.json": base64.b64encode(s3_json.encode("utf-8")).decode("ascii"),
@@ -339,7 +355,11 @@ def cmd_broker_iam_secret(args: list[str]) -> None:
     secret = {
         "apiVersion": "v1",
         "kind": "Secret",
-        "metadata": {"name": "seaweedfs-broker-iam", "namespace": "lots"},
+        "metadata": {
+            "name": "seaweedfs-broker-iam",
+            "namespace": "lots-cp",
+            "annotations": _ownership_annotations(),
+        },
         "type": "Opaque",
         "data": {
             "iam.json": base64.b64encode(iam_json.encode("utf-8")).decode("ascii"),
@@ -470,7 +490,7 @@ def collect_verified_uploads(
 def start_seaweedfs_port_forward(cp_ctx: str) -> tuple[subprocess.Popen[str], int]:
     pf = subprocess.Popen(
         [
-            "kubectl", "--context", cp_ctx, "-n", "lots",
+            "kubectl", "--context", cp_ctx, "-n", "lots-cp",
             "port-forward", "--address", "127.0.0.1", "svc/seaweedfs-s3", "0:8333",
         ],
         stdin=subprocess.DEVNULL,

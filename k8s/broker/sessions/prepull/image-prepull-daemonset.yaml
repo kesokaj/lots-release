@@ -8,7 +8,7 @@ apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: session-image-prepull
-  namespace: agent-sessions
+  namespace: lots-sessions
 spec:
   selector:
     matchLabels:

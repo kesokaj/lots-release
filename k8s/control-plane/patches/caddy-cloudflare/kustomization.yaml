@@ -4,3 +4,5 @@ resources:
 - ../../ingress
 patches:
 - path: caddy-cloudflare-env.yaml
+commonAnnotations:
+  lots.dev/managed-by: lots

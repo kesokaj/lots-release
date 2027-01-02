@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+from urllib.parse import urlsplit
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
@@ -30,7 +31,16 @@ DEFAULT_OIDC_ISSUER_URL = "https://accounts.google.com"
 OTEL_EXPORTER_NAME = "otlp_http/lots"
 OTEL_TARGET_PIPELINES = {"traces", "metrics", "logs", "metrics/count-out"}
 QUOTE_CHARS = "'\""
-ZOT_REGISTRY_HOST_PORT = "zot.lots.svc.cluster.local:5000"
+ZOT_REGISTRY_HOST_PORT = "zot.lots-cp.svc.cluster.local:5000"
+LEGACY_ZOT_REGISTRY_HOST_PORT = "zot.lots.svc.cluster.local:5000"
+ANNOTATION_MANAGED_BY = "lots.dev/managed-by"
+ANNOTATION_MANAGED_BY_VALUE = "lots"
+ANNOTATION_CONTROL_PLANE = "lots.dev/control-plane"
+CONTROL_PLANE_URL_RE = re.compile(
+    r"\Ahttps://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[1-9][0-9]{0,4})?\Z"
+)
+MANAGED_BY_ANNOTATION_LINE_RE = re.compile(r'(?m)^([ \t]*)(lots\.dev/managed-by:[ \t]*"?lots"?[ \t]*)$')
+CONTROL_PLANE_ANNOTATION_LINE_RE = re.compile(r"^[ \t]*lots\.dev/control-plane\s*:")
 MAX_ADDON_REGISTRY_AUTH_BYTES = 1 << 20
 DOCKER_HUB_CANONICAL_HOST = "docker.io"
 DOCKER_HUB_MATCH_ALIAS = "registry-1.docker.io"
@@ -74,6 +84,65 @@ def render_template_text(raw: str, mapping: dict[str, str], source: str) -> str:
     return out
 
 
+def _validate_control_plane_url(raw_cp: str) -> str:
+    if (
+        len(raw_cp) > 2048
+        or raw_cp != raw_cp.strip()
+        or any(ord(ch) < 0x20 or ord(ch) >= 0x7F for ch in raw_cp)
+        or any(ch in "\"'\\ \t\r\n?#" for ch in raw_cp)
+    ):
+        raise SystemExit(
+            "invalid LOTS_CONTROL_PLANE_URL: must be <=2048 ASCII bytes without whitespace, control chars, quotes, query, or fragment"
+        )
+    lowered = raw_cp.lower()
+    parts = urlsplit(lowered)
+    if (
+        not lowered.startswith("https://")
+        or parts.scheme != "https"
+        or parts.username is not None
+        or parts.password is not None
+        or "@" in parts.netloc
+        or parts.query
+        or parts.fragment
+        or parts.path not in ("", "/")
+    ):
+        raise SystemExit(
+            "invalid LOTS_CONTROL_PLANE_URL: must be an https:// origin without userinfo, path, query, or fragment"
+        )
+    netloc = parts.netloc
+    port_str = ""
+    if ":" in netloc:
+        host, port_str = netloc.split(":", 1)
+        if not _is_valid_strict_port(port_str):
+            raise SystemExit("invalid LOTS_CONTROL_PLANE_URL: invalid port")
+        if port_str == "443":
+            port_str = ""
+    else:
+        host = netloc
+    if (
+        not host
+        or len(host) > 253
+        or host.startswith(".")
+        or host.endswith(".")
+        or ".." in host
+        or not all(RFC1123_LABEL_RE.fullmatch(label) for label in host.split("."))
+    ):
+        raise SystemExit("invalid LOTS_CONTROL_PLANE_URL: invalid host")
+    cp = f"https://{host}:{port_str}" if port_str else f"https://{host}"
+    if not CONTROL_PLANE_URL_RE.fullmatch(cp):
+        raise SystemExit("invalid LOTS_CONTROL_PLANE_URL: does not match canonical origin format")
+    return cp
+
+
+def ownership_annotations() -> dict[str, str]:
+    """Return Lots ownership annotations (ADR-042 A5) for generated K8s objects."""
+    ann: dict[str, str] = {ANNOTATION_MANAGED_BY: ANNOTATION_MANAGED_BY_VALUE}
+    raw_cp = os.environ.get("LOTS_CONTROL_PLANE_URL", "")
+    if raw_cp:
+        ann[ANNOTATION_CONTROL_PLANE] = _validate_control_plane_url(raw_cp)
+    return ann
+
+
 def cmd_secret_from_files(args: list[str]) -> None:
     if len(args) < 3:
         raise SystemExit(
@@ -93,7 +162,11 @@ def cmd_secret_from_files(args: list[str]) -> None:
     secret = {
         "apiVersion": "v1",
         "kind": "Secret",
-        "metadata": {"name": name, "namespace": ns},
+        "metadata": {
+            "name": name,
+            "namespace": ns,
+            "annotations": ownership_annotations(),
+        },
         "type": "Opaque",
         "data": data,
     }
@@ -117,7 +190,11 @@ def cmd_oauth2_proxy_secret(args: list[str]) -> None:
     secret = {
         "apiVersion": "v1",
         "kind": "Secret",
-        "metadata": {"name": "oauth2-proxy-creds", "namespace": "lots"},
+        "metadata": {
+            "name": "oauth2-proxy-creds",
+            "namespace": "lots-cp",
+            "annotations": ownership_annotations(),
+        },
         "type": "Opaque",
         "data": {
             "OAUTH2_PROXY_CLIENT_ID": b64(client_id),
@@ -173,6 +250,61 @@ def _validate_issuer_url(raw: str) -> str:
     return validate_issuer_url(raw)
 
 
+def _find_metadata_annotations_span(lines: list[str]) -> tuple[int, int] | None:
+    in_metadata = False
+    ann_indent: int | None = None
+    ann_start: int | None = None
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" \t"))
+        if ann_start is not None:
+            if indent <= ann_indent:
+                return ann_start, idx
+            continue
+        if not in_metadata:
+            if indent == 0 and stripped == "metadata:":
+                in_metadata = True
+            continue
+        if indent == 0:
+            break
+        if stripped == "annotations:":
+            ann_indent = indent
+            ann_start = idx + 1
+    if ann_start is not None:
+        return ann_start, len(lines)
+    return None
+
+
+def _inject_control_plane_annotation(rendered: str, cp_url: str, source: str) -> str:
+    lines = rendered.splitlines(keepends=True)
+    span = _find_metadata_annotations_span(lines)
+    if span is None:
+        raise SystemExit(
+            f"unable to inject {ANNOTATION_CONTROL_PLANE} into {source}: missing metadata.annotations"
+        )
+    start, end = span
+    ann_lines = lines[start:end]
+    if any(
+        not ln.lstrip(" \t").startswith("#") and CONTROL_PLANE_ANNOTATION_LINE_RE.match(ln)
+        for ln in ann_lines
+    ):
+        return rendered
+    ann_block = "".join(ann_lines)
+    updated, count = MANAGED_BY_ANNOTATION_LINE_RE.subn(
+        lambda m: f'{m.group(1)}{m.group(2).rstrip()}\n{m.group(1)}{ANNOTATION_CONTROL_PLANE}: "{cp_url}"',
+        ann_block,
+        count=1,
+    )
+    if count == 0:
+        raise SystemExit(
+            f"unable to inject {ANNOTATION_CONTROL_PLANE} into {source}: "
+            f"missing {ANNOTATION_MANAGED_BY} in metadata.annotations"
+        )
+    return "".join(lines[:start]) + updated + "".join(lines[end:])
+
+
 def cmd_oauth2_proxy_cm(args: list[str]) -> None:
     if len(args) not in (2, 3):
         raise SystemExit(
@@ -196,6 +328,10 @@ def cmd_oauth2_proxy_cm(args: list[str]) -> None:
         {"PORTAL_DOMAIN": domain, "OIDC_ISSUER_URL": issuer_url},
         tmpl_path,
     )
+    ann = ownership_annotations()
+    cp_url = ann.get(ANNOTATION_CONTROL_PLANE)
+    if cp_url:
+        rendered = _inject_control_plane_annotation(rendered, cp_url, tmpl_path)
     sys.stdout.write(rendered)
 
 
@@ -429,7 +565,11 @@ def cmd_ensure_toleration(args: list[str]) -> None:
 
 
 def _is_zot_internal_host(host: str) -> bool:
-    return host == "zot.lots.svc" or host.startswith("zot.lots.svc.")
+    return (
+        host in ("zot.lots-cp.svc", "zot.lots.svc")
+        or host.startswith("zot.lots-cp.svc.")
+        or host.startswith("zot.lots.svc.")
+    )
 
 
 def _reject_json_constant(val: str) -> object:
@@ -774,7 +914,7 @@ def _merge_match_images_block(
         item_indent = im.group(1)
         val = _unquote_yaml_scalar(im.group(2)).lower()
         i += 1
-        if (val == ZOT_REGISTRY_HOST_PORT and not colocated) or val in seen:
+        if (val in (ZOT_REGISTRY_HOST_PORT, LEGACY_ZOT_REGISTRY_HOST_PORT) and not colocated) or val in seen:
             continue
         seen.add(val)
         block.append(cur)
@@ -819,8 +959,9 @@ def _update_cri_match_images(cri_text: str, colocated: bool, addon_hosts: list[s
         raise SystemExit("cri auth config YAML is missing a matchImages block")
     if not colocated:
         for ln in out:
-            if "zot.lots.svc" in ln.split("#", 1)[0].lower():
-                raise SystemExit("forbidden zot.lots.svc entry remained in remote cri-auth-config")
+            code_part = ln.split("#", 1)[0].lower()
+            if "zot.lots-cp.svc" in code_part or "zot.lots.svc" in code_part:
+                raise SystemExit("forbidden internal zot entry remained in remote cri-auth-config")
     return "".join(out)
 
 

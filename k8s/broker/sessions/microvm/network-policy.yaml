@@ -1,11 +1,11 @@
 # Additive egress rule for microVM WorkerPool pods under Agent Substrate v1.1.0
 # (PR #4364 WorkerPool NetworkPolicy). Permits ONLY the lots-drain-hook preStop
-# sidecar to reach broker-gateway-sandbox:8088 in namespace broker-gateway.
+# sidecar to reach broker-gateway-sandbox:8088 in namespace lots-broker-gateway.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: worker-drain-hook-egress
-  namespace: agent-sessions
+  namespace: lots-sessions
 spec:
   podSelector:
     matchLabels:
@@ -15,7 +15,7 @@ spec:
   - to:
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: broker-gateway
+          kubernetes.io/metadata.name: lots-broker-gateway
       podSelector:
         matchLabels:
           app.kubernetes.io/name: broker-gateway

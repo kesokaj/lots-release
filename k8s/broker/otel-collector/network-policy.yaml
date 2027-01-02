@@ -1,6 +1,6 @@
 # Default-deny + minimal ingress/egress for the stateless broker otel-collector
 # in namespace otel-system. Exports OTLP HTTP strictly to
-# broker-gateway-sandbox.broker-gateway.svc.cluster.local:4318.
+# broker-gateway-sandbox.lots-broker-gateway.svc.cluster.local:4318.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -27,13 +27,13 @@ spec:
           kubernetes.io/metadata.name: ate-system
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: taskd
+          kubernetes.io/metadata.name: lots-taskd
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: broker-gateway
+          kubernetes.io/metadata.name: lots-broker-gateway
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: agent-sessions
+          kubernetes.io/metadata.name: lots-sessions
     ports:
     - protocol: TCP
       port: 4317
@@ -62,7 +62,7 @@ spec:
   - to:
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: broker-gateway
+          kubernetes.io/metadata.name: lots-broker-gateway
       podSelector:
         matchLabels:
           app.kubernetes.io/name: broker-gateway
@@ -82,13 +82,13 @@ spec:
           kubernetes.io/metadata.name: ate-system
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: taskd
+          kubernetes.io/metadata.name: lots-taskd
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: broker-gateway
+          kubernetes.io/metadata.name: lots-broker-gateway
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: agent-sessions
+          kubernetes.io/metadata.name: lots-sessions
 ---
 # Default-deny + minimal egress for the broker filelog DaemonSet in namespace
 # otel-logs: zero ingress; egress strictly to kube-system DNS (:53) and

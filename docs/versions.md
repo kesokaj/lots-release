@@ -6,25 +6,26 @@ Use [scripts/versions.sh](../scripts/versions.sh) and `make versions-verify` to 
 
 ## Scope and Current Pins
 
-The committed [versions.env](../versions.env) file locks the core infrastructure stack (`VERSIONS_LOCKED_DATE=2026-12-31`).
+The committed [versions.env](../versions.env) file locks the core infrastructure stack (`VERSIONS_LOCKED_DATE=2027-01-01`).
 
-*   **Locked in `versions.env`:** Kubernetes, Cilium, Cilium CLI, Go checksums, Agent Substrate, Kata, and Cloud Hypervisor. It also locks `SESSION_IMAGE_TAG`, SeaweedFS, PostgreSQL, Zot, BuildKit, OTel, LGTM, Caddy, and `oauth2-proxy`.
+*   **Locked in `versions.env`:** Kubernetes, Cilium, Cilium CLI, `metrics-server`, Go checksums, Agent Substrate, Kata, and Cloud Hypervisor. It also locks `SESSION_IMAGE_TAG`, SeaweedFS, PostgreSQL, Zot, BuildKit, OTel, LGTM, Caddy, and `oauth2-proxy`.
 *   **Built in-repo (`ADR-030`):** Lots's standalone task plane (`apps/taskd` -> `TASKD_IMAGE`) and static runner volume (`tools/lots-runner-volume` -> `LOTS_RUNNER_VOLUME_IMAGE`) are built by `scripts/platform.sh build` (zero upstream AX dependency).
 *   **Pinned outside `versions.env`:** Two OSS fast top layers (`Pi` and `fyr` binary) live in `sandboxes/coding-agents/Dockerfile`; proprietary addons (`Chrome`, `Claude Code`, and `Antigravity CLI`) live in `sandboxes/coding-agents/Dockerfile.addons` (`ADR-036`).
 
 <details>
-<summary>Current locked versions in versions.env (35 keys, locked 2026-12-31)</summary>
+<summary>Current locked versions in versions.env (38 keys, locked 2027-01-01)</summary>
 
 | Key | Pinned Value |
 |---|---|
-| `VERSIONS_LOCKED_DATE` | `2026-12-31` |
+| `VERSIONS_LOCKED_DATE` | `2027-01-01` |
 | `KUBERNETES_VERSION` | `v1.37.4` |
 | `CILIUM_VERSION` | `v1.20.6` |
-| `CILIUM_CLI_VERSION` | `v0.20.3` (`CILIUM_CLI_LINUX_AMD64_SHA256` pinned) |
+| `CILIUM_CLI_VERSION` | `v0.20.3` (`CILIUM_CLI_LINUX_{AMD64,ARM64}_SHA256` pinned) |
+| `METRICS_SERVER_VERSION` | `v0.9.2` (`METRICS_SERVER_COMPONENTS_SHA256` pinned for `kubeadm` reference parity) |
 | `LOCAL_PATH_PROVISIONER_VERSION` | `v0.0.39` (`LOCAL_PATH_PROVISIONER_IMAGE`, `LOCAL_PATH_HELPER_IMAGE` digest-pinned) |
 | `GO_VERSION` | `1.27.5` (`GO_LINUX_AMD64_SHA256` checked against `sandboxes/coding-agents/Dockerfile`; `GO_LINUX_ARM64_SHA256` pinned for schema parity) |
 | `SUBSTRATE_VERSION` | `v1.1.0` (`SUBSTRATE_COMMIT` pinned and verified in `apps/lots-agent/Dockerfile`; `ATEWORKER_MICROVM_IMAGE` digest-pinned) |
-| `SESSION_IMAGE_TAG` | `v9` (immutable sequential OCI image tag matching `^v[1-9][0-9]*$` for CP Zot `golden/session-base:vN` and legacy `session:vN`, `ADR-023`, `ADR-036`, `ADR-039`; not a Git tag) |
+| `SESSION_IMAGE_TAG` | `v10` (immutable sequential OCI image tag matching `^v[1-9][0-9]*$` for CP Zot `golden/session-base:vN` and legacy `session:vN`, `ADR-023`, `ADR-036`, `ADR-039`; not a Git tag) |
 | `KATA_VERSION` | `4.4.0` (`KATA_LINUX_{AMD64,ARM64}_SHA256` + `KATA_SUBSTRATE_LINUX_{AMD64,ARM64}_SHA256` pinned) |
 | `CLOUD_HYPERVISOR_VERSION` | `v53.1` (`CLOUD_HYPERVISOR_LINUX_AMD64_SHA256`, `CLOUD_HYPERVISOR_LINUX_ARM64_SHA256` pinned) |
 | `SEAWEEDFS_IMAGE` | `docker.io/chrislusf/seaweedfs:4.60` (digest-pinned) |
@@ -42,7 +43,7 @@ The committed [versions.env](../versions.env) file locks the core infrastructure
 
 </details>
 
-Run `scripts/versions.sh show` to display every key and full SHA-256 digest from `versions.env`. The 14 platform images in `IMAGE_REGISTRY` (default public `ghcr.io/kesokaj/lots-release`, including `lots-updater`, `taskd`, and `lots-runner-volume`) use `:<shortsha>` (12-char Git SHA). The `session-base` image (and optional `session-addons-{chrome,agents}` volumes) in CP Zot `golden/*` (`SESSION_IMAGE_REGISTRY`, default `zot.lots.svc.cluster.local:5000/golden`) uses `SESSION_IMAGE_TAG` (`session-base:vN`). All platform and golden images deploy pinned with `@sha256:<64hex>`, with zero `vX.Y.Z` Git tags and no `/fyr-release` (`ADR-022`, `ADR-023`, `ADR-025`, `ADR-030`, `ADR-032`, `ADR-036`, `ADR-039`). Signed release bundles live at `<IMAGE_REGISTRY>/bundle:<channel>` (`stable` or `canary`, `lots.release.v1` ES256 JWS) and pin all 14 platform digests plus an optional `recommendedSessionImage`.
+Run `scripts/versions.sh show` to display every key and full SHA-256 digest from `versions.env`. The 14 platform images in `IMAGE_REGISTRY` (default public `ghcr.io/kesokaj/lots-release`, including `lots-updater`, `taskd`, and `lots-runner-volume`) use `:<shortsha>` (12-char Git SHA). The `session-base` image (and optional `session-addons-{chrome,agents}` volumes) in CP Zot `golden/*` (`SESSION_IMAGE_REGISTRY`, default `zot.lots-cp.svc.cluster.local:5000/golden`) uses `SESSION_IMAGE_TAG` (`session-base:vN`). All platform and golden images deploy pinned with `@sha256:<64hex>`, with zero `vX.Y.Z` Git tags and no `/fyr-release` (`ADR-022`, `ADR-023`, `ADR-025`, `ADR-030`, `ADR-032`, `ADR-036`, `ADR-039`, `ADR-042`). Signed release bundles live at `<IMAGE_REGISTRY>/bundle:<channel>` (`stable` or `canary`, `lots.release.v1` ES256 JWS) and pin all 14 platform digests plus an optional `recommendedSessionImage`.
 
 ## Precedence and Quick Overrides
 
@@ -158,7 +159,7 @@ make golden-bump-agents
 scripts/golden-image.sh bump-agents --dockerfile sandboxes/coding-agents/Dockerfile.addons claude agy
 ```
 
-3. Bump `SESSION_IMAGE_TAG` to `vN+1` in `versions.env` (for example `v10`) so published digests stay immutable. Run `make versions-verify` and `make test-go`, then follow the [Golden Image Guide](GUIDE-golden-images.md) to run `make install-session-image` (adding `--with-addons` when `Dockerfile.addons` changed), warm, and promote the new digest.
+3. Bump `SESSION_IMAGE_TAG` to `vN+1` in `versions.env` (for example `v11`) so published digests stay immutable. Run `make versions-verify` and `make test-go`, then follow the [Golden Image Guide](GUIDE-golden-images.md) to run `make install-session-image` (adding `--with-addons` when `Dockerfile.addons` changed), warm, and promote the new digest.
 
 ## Rollback Procedure
 

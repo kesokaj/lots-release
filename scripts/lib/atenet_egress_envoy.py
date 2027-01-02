@@ -8,9 +8,10 @@ import sys
 
 INTERNAL_SNI_REGEX = (
     r"(?i)^([^.]+\.?|(.*\.)?(svc|cluster\.local|internal|local|localhost|"
-    r"default|kube-system|kube-public|kube-node-lease|ate-system|taskd|lots-tasks|"
-    r"lots|lots-builders|broker-gateway|agent-sessions|otel-system|"
-    r"lots-agent|lots-agent-hostprep|otel-logs|"
+    r"default|kube-system|kube-public|kube-node-lease|ate-system|podcertificate-controller-system|"
+    r"lots-cp|lots-builders|lots-agent|lots-agent-probe|lots-agent-hostprep|"
+    r"lots-broker-gateway|lots-taskd|lots-sessions|grafana|otel-system|otel-logs|"
+    r"lots|lots-logs|broker-gateway|taskd|agent-sessions|lots-tasks|ax-system|"
     r"opentelemetry|local-path-storage|u-[a-z0-9-]+)\.?)$"
 )
 

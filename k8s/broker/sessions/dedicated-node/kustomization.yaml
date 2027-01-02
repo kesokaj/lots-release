@@ -1,5 +1,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
+commonAnnotations:
+  lots.dev/managed-by: lots
 resources:
 - ../microvm
 patches:
@@ -8,7 +10,7 @@ patches:
     kind: WorkerPool
     metadata:
       name: microvm
-      namespace: agent-sessions
+      namespace: lots-sessions
     spec:
       template:
         nodeSelector:

@@ -11,7 +11,7 @@ providers:
 - name: lots-cri-cred-provider
   matchImages:
   - "${IMAGE_REGISTRY_HOST}"
-  - "zot.lots.svc.cluster.local:5000"
+  - "zot.lots-cp.svc.cluster.local:5000"
   defaultCacheDuration: 0s
   apiVersion: credentialprovider.kubelet.k8s.io/v1
   args: ["--auth-file=/run/lots-registry/auth.json"]

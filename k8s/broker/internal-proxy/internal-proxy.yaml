@@ -6,14 +6,14 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: internal-proxy
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
 automountServiceAccountToken: false
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: internal-proxy
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
   labels:
     app.kubernetes.io/name: internal-proxy
 spec:
@@ -51,7 +51,7 @@ spec:
         - name: INTERNAL_PROXY_LISTEN_ADDR
           value: ":8087"
         - name: PORTAL_INTERNAL_POLICY_URL
-          value: http://broker-gateway-sandbox.broker-gateway.svc.cluster.local:8088/internal/internal-policy
+          value: http://broker-gateway-sandbox.lots-broker-gateway.svc.cluster.local:8088/internal/internal-policy
         - name: INTERNAL_PROXY_AUDIENCE
           value: lots-internal-proxy
         - name: INTERNAL_ALLOWED_CIDRS
@@ -124,7 +124,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: internal-proxy
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
   labels:
     app.kubernetes.io/name: internal-proxy
 spec:

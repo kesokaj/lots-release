@@ -19,7 +19,7 @@ kubectl kustomize k8s/standalone/taskd | envsubst '${TASKD_IMAGE} ${LOTS_RUNNER_
 ## Verify
 
 ```bash
-kubectl -n taskd rollout status deploy/taskd
+kubectl -n lots-taskd rollout status deploy/taskd
 kubectl get tasks,workspaces,egressgateways,ingressgateways -A -w
 ```
 

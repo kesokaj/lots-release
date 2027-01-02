@@ -7,7 +7,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: portal-pg-backup
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: portal-pg-backup
 spec:
@@ -59,7 +59,7 @@ spec:
               rm -f "$failed_file"
               pw="$(tr -d '\r\n' </var/run/secrets/portal-postgres-backup/password)"
               pw_esc="$(printf '%s\n' "$pw" | sed 's/[\\:]/\\&/g')"
-              printf 'portal-postgres.lots.svc.cluster.local:5432:*:portal_backup:%s\n' "$pw_esc" >"$PGPASSFILE"
+              printf 'portal-postgres.lots-cp.svc.cluster.local:5432:*:portal_backup:%s\n' "$pw_esc" >"$PGPASSFILE"
               unset pw pw_esc
               chmod 0600 "$PGPASSFILE"
               # Reserve 300s of the 1800s Job deadline so the upload container always has
@@ -68,7 +68,7 @@ spec:
               job_deadline=1800
               upload_reserve=300
               dump_cutoff=$((start_ts + job_deadline - upload_reserve))
-              timeout 30 psql --host=portal-postgres.lots.svc.cluster.local --port=5432 \
+              timeout 30 psql --host=portal-postgres.lots-cp.svc.cluster.local --port=5432 \
                 --username=portal_backup --dbname=portal -X -v ON_ERROR_STOP=1 -At \
                 -c "SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn AND (datname = 'portal' OR datname LIKE 'ax\_%' ESCAPE '\' OR datname LIKE 'ate\_%' ESCAPE '\') ORDER BY (datname <> 'portal'), datname" \
                 >"$dbs_file"
@@ -101,7 +101,7 @@ spec:
                 final_dump="/backup/${db}.dump"
                 rm -f "$tmp_dump" "$final_dump"
                 if PGOPTIONS="-c statement_timeout=${stmt_timeout}" timeout "$dump_timeout" \
-                  pg_dump --host=portal-postgres.lots.svc.cluster.local --port=5432 \
+                  pg_dump --host=portal-postgres.lots-cp.svc.cluster.local --port=5432 \
                     --username=portal_backup --dbname="$db" \
                     --lock-wait-timeout=15000 \
                     --format=custom --compress=6 --no-owner --no-acl \
@@ -156,7 +156,7 @@ spec:
             - -backup-dir=/backup
             env:
             - name: SNAPSHOT_S3_ENDPOINT
-              value: https://seaweedfs-s3.lots.svc.cluster.local:8333
+              value: https://seaweedfs-s3.lots-cp.svc.cluster.local:8333
             - name: SNAPSHOT_S3_CA_FILE
               value: /etc/lots-cp-ca/trust-bundle.pem
             - name: SNAPSHOT_S3_REGION

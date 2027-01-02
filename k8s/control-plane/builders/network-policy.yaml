@@ -1,9 +1,9 @@
 # Default-deny + strict Cilium/Kubernetes NetworkPolicy for namespace lots-builders.
-# Builder pods accept BuildKit gRPC (TCP 1234) ONLY from lots/build-gateway and
+# Builder pods accept BuildKit gRPC (TCP 1234) ONLY from lots-cp/build-gateway and
 # reach ONLY cluster DNS (53), the tenant-scoped OCI registry proxy on
-# lots/build-gateway (TCP 5001), and public Internet HTTP/HTTPS (80/443).
-# Explicitly blocks direct lots/zot access, ate-system, taskd,
-# agent-sessions, all other lots pods, RFC 1918, CGNAT, loopback, link-local /
+# lots-cp/build-gateway (TCP 5001), and public Internet HTTP/HTTPS (80/443).
+# Explicitly blocks direct lots-cp/zot access, ate-system, lots-taskd,
+# lots-sessions, all other lots-cp pods, RFC 1918, CGNAT, loopback, link-local /
 # cloud metadata (169.254.0.0/16), multicast, reserved, and IPv6 special ranges.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -28,7 +28,7 @@ spec:
   - from:
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: lots
+          kubernetes.io/metadata.name: lots-cp
       podSelector:
         matchLabels:
           app.kubernetes.io/name: build-gateway
@@ -49,13 +49,13 @@ spec:
       port: 53
     - protocol: TCP
       port: 53
-  # Tenant-scoped OCI registry proxy on lots/build-gateway (TCP 5001).
-  # Direct egress to lots/zot:5000 is intentionally forbidden so builder pods
+  # Tenant-scoped OCI registry proxy on lots-cp/build-gateway (TCP 5001).
+  # Direct egress to lots-cp/zot:5000 is intentionally forbidden so builder pods
   # cannot bypass tenant isolation via Dockerfile RUN or cross-tenant pulls.
   - to:
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: lots
+          kubernetes.io/metadata.name: lots-cp
       podSelector:
         matchLabels:
           app.kubernetes.io/name: build-gateway

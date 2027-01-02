@@ -5,14 +5,14 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: cred-provider
-  namespace: lots
+  namespace: lots-cp
 automountServiceAccountToken: false
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: cred-provider
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: cred-provider
 spec:
@@ -79,7 +79,7 @@ spec:
         - name: KEK_FILE
           value: /var/run/secrets/lots/kek
         - name: S3_ENDPOINT
-          value: https://seaweedfs-s3.lots.svc.cluster.local:8333
+          value: https://seaweedfs-s3.lots-cp.svc.cluster.local:8333
         - name: S3_CA_FILE
           value: /etc/lots-cp-ca/trust-bundle.pem
         - name: S3_REGION
@@ -151,7 +151,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: cred-provider
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: cred-provider
 spec:
@@ -173,7 +173,7 @@ apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: cred-provider
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: cred-provider
 spec:

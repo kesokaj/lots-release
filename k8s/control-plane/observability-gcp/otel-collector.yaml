@@ -11,7 +11,9 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: otel-collector-gcp
-  namespace: lots
+  namespace: otel-system
+  labels:
+    lots.dev/component: cp-otel
 data:
   gcp.yaml: |
     extensions:
@@ -62,7 +64,7 @@ data:
           exporters: [otlp_grpc/gcp]
         logs/gcp:
           receivers: [otlp, k8s_events]
-          processors: [memory_limiter, resource/k8s_events, resource_detection/gcp, resource/gcp_project_id, batch/gcp]
+          processors: [memory_limiter, resource/k8s_events, transform/redact_pii, resource_detection/gcp, resource/gcp_project_id, batch/gcp]
           exporters: [otlp_grpc/gcp]
         traces/gcp:
           receivers: [otlp]

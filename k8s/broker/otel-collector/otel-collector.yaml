@@ -2,7 +2,7 @@
 # Scrapes broker pods, nodes (cAdvisor + kubelet volumes), and microVM workloads,
 # receives broker-local OTLP telemetry, stamps broker_id=${BROKER_ID} via the
 # resource processor, and exports OTLP HTTP strictly through
-# broker-gateway-sandbox.broker-gateway.svc.cluster.local:4318 (zero PVCs,
+# broker-gateway-sandbox.lots-broker-gateway.svc.cluster.local:4318 (zero PVCs,
 # zero Loki/Mimir/Tempo/Grafana in broker clusters).
 apiVersion: v1
 kind: ServiceAccount
@@ -88,9 +88,9 @@ data:
               namespaces:
                 names:
                 - ate-system
-                - taskd
-                - broker-gateway
-                - agent-sessions
+                - lots-taskd
+                - lots-broker-gateway
+                - lots-sessions
                 - otel-system
             relabel_configs:
             - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
@@ -244,7 +244,7 @@ data:
         send_batch_size: 512
     exporters:
       otlp_http/broker_gateway:
-        endpoint: http://broker-gateway-sandbox.broker-gateway.svc.cluster.local:4318
+        endpoint: http://broker-gateway-sandbox.lots-broker-gateway.svc.cluster.local:4318
     service:
       extensions: [health_check]
       pipelines:
@@ -367,8 +367,8 @@ spec:
     protocol: TCP
 ---
 # Dedicated isolated namespace for the broker node-local filelog DaemonSet that
-# ships stdout/stderr container logs for broker Lots services (taskd,
-# broker-gateway, internal-proxy, node-drain-sentinel) to
+# ships stdout/stderr container logs for broker Lots services (lots-taskd,
+# lots-broker-gateway, lots-agent) to
 # otel-collector.otel-system:4318 -> broker-gateway-sandbox -> Portal -> Loki.
 # Isolating the read-only /var/log/pods hostPath mount here keeps otel-system
 # strictly at Pod Security restricted.
@@ -376,6 +376,8 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: otel-logs
+  annotations:
+    lots.dev/managed-by: lots
   labels:
     pod-security.kubernetes.io/enforce: privileged
     pod-security.kubernetes.io/warn: restricted
@@ -400,15 +402,16 @@ data:
     receivers:
       filelog:
         include:
-        - /var/log/pods/taskd_*_*/taskd/*.log
-        - /var/log/pods/broker-gateway_*_*/broker-gateway/*.log
-        - /var/log/pods/broker-gateway_*_*/internal-proxy/*.log
-        - /var/log/pods/broker-gateway_node-drain-sentinel-*_*/drain-sentinel/*.log
+        - /var/log/pods/lots-taskd_*_*/taskd/*.log
+        - /var/log/pods/lots-broker-gateway_*_*/broker-gateway/*.log
+        - /var/log/pods/lots-broker-gateway_*_*/internal-proxy/*.log
+        - /var/log/pods/lots-broker-gateway_node-drain-sentinel-*_*/drain-sentinel/*.log
+        - /var/log/pods/lots-agent_*_*/lots-agent/*.log
         exclude:
         # Exclude collector self-logs and untrusted sandbox microVM pods.
         - /var/log/pods/otel-system_*/*/*.log
         - /var/log/pods/otel-logs_*/*/*.log
-        - /var/log/pods/agent-sessions_*/*/*.log
+        - /var/log/pods/lots-sessions_*/*/*.log
         start_at: end
         include_file_path: true
         include_file_name: false
@@ -427,7 +430,7 @@ data:
         - context: resource
           statements:
           - 'set(attributes["service.name"], attributes["k8s.container.name"]) where attributes["k8s.container.name"] != nil'
-          - 'set(attributes["service.name"], "node-drain-sentinel") where attributes["k8s.namespace.name"] == "broker-gateway" and attributes["k8s.container.name"] == "drain-sentinel"'
+          - 'set(attributes["service.name"], "node-drain-sentinel") where attributes["k8s.namespace.name"] == "lots-broker-gateway" and attributes["k8s.container.name"] == "drain-sentinel"'
       transform/redact_pii:
         error_mode: ignore
         log_statements:

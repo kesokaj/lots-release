@@ -5,7 +5,7 @@ set -euo pipefail
 # shellcheck source=lib.sh disable=SC1091 # followed via -x --source-path=SCRIPTDIR in tests
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-readonly DEFAULT_NAMESPACE="lots"
+readonly DEFAULT_NAMESPACE="lots-cp"
 readonly DEFAULT_SCRATCH_DB="portal_restore_drill"
 readonly DEFAULT_DB_PREFIX="portal"
 readonly PG_BACKUP_BUCKET="portal-pg-backups"
@@ -45,7 +45,7 @@ Subcommands:
 
 Flags:
   --context <ctx>       Kubernetes context (default: current kubectl context)
-  --namespace <ns>      Kubernetes namespace (default: lots)
+  --namespace <ns>      Kubernetes namespace (default: lots-cp)
   --db <scratch_db>     Scratch database name for pg-restore-drill
                         (default: portal_restore_drill; never portal or postgres)
   --db-prefix <prefix>  Backup database prefix to restore-drill: portal or
@@ -190,7 +190,7 @@ start_s3_port_forward() {
   if [[ "${ca_pem}" == *"BEGIN CERTIFICATE"* ]]; then
     printf '%s\n' "${ca_pem}" >"${ca_file}"
     export LOTS_S3_CA_FILE="${ca_file}"
-    export LOTS_S3_SNI_HOST="seaweedfs-s3.lots.svc.cluster.local"
+    export LOTS_S3_SNI_HOST="seaweedfs-s3.lots-cp.svc.cluster.local"
   fi
   kubectl "${KUBECTL_ARGS[@]}" port-forward --address 127.0.0.1 svc/seaweedfs-s3 0:8333 \
     </dev/null >"${pf_log}" 2>&1 &
@@ -254,7 +254,7 @@ def _open_s3_conn(port: int, timeout: float) -> http.client.HTTPConnection:
         ctx.minimum_version = ssl.TLSVersion.TLSv1_3
         ctx.check_hostname = True
         ctx.verify_mode = ssl.CERT_REQUIRED
-        sni_host = os.environ.get("LOTS_S3_SNI_HOST", "seaweedfs-s3.lots.svc.cluster.local").strip()
+        sni_host = os.environ.get("LOTS_S3_SNI_HOST", "seaweedfs-s3.lots-cp.svc.cluster.local").strip()
         return _SNIHTTPSConnection("127.0.0.1", port, sni_host=sni_host, context=ctx, timeout=timeout)
     return http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
 

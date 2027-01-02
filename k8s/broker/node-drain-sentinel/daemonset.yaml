@@ -7,7 +7,7 @@ apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: node-drain-sentinel
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
   labels:
     app.kubernetes.io/name: node-drain-sentinel
 spec:
@@ -53,7 +53,7 @@ spec:
             fieldRef:
               fieldPath: spec.nodeName
         - name: PORTAL_DRAIN_URL
-          value: http://broker-gateway-sandbox.broker-gateway.svc.cluster.local:8088/internal/workers/drain-node
+          value: http://broker-gateway-sandbox.lots-broker-gateway.svc.cluster.local:8088/internal/workers/drain-node
         - name: NODE_DRAIN_TOKEN_FILE
           value: /var/run/secrets/lots-node-drain/token
         - name: HEALTH_LISTEN_ADDR

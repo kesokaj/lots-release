@@ -6,14 +6,14 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: git-gateway
-  namespace: lots
+  namespace: lots-cp
 automountServiceAccountToken: false
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: git-gateway
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: git-gateway
 spec:
@@ -51,7 +51,7 @@ spec:
         - name: LISTEN_ADDR
           value: ":8082"
         - name: S3_ENDPOINT
-          value: https://seaweedfs-s3.lots.svc.cluster.local:8333
+          value: https://seaweedfs-s3.lots-cp.svc.cluster.local:8333
         - name: S3_CA_FILE
           value: /etc/lots-cp-ca/trust-bundle.pem
         - name: S3_REGION
@@ -89,7 +89,7 @@ spec:
         - name: ACTOR_JWT_CA_FILE
           value: /run/servicedns-ca/trust-bundle.pem
         - name: PORTAL_BROKER_JWKS_FEED_URL
-          value: http://portal.lots.svc.cluster.local:80/internal/brokers/jwks-feed
+          value: http://portal.lots-cp.svc.cluster.local:80/internal/brokers/jwks-feed
         - name: BROKER_JWKS_FEED_TOKEN
           valueFrom:
             secretKeyRef:
@@ -168,7 +168,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: git-gateway
-  namespace: lots
+  namespace: lots-cp
   labels:
     app.kubernetes.io/name: git-gateway
 spec:

@@ -15,3 +15,5 @@ resources:
 - internal-proxy
 - lots-updater
 - network-policy.yaml
+commonAnnotations:
+  lots.dev/managed-by: lots

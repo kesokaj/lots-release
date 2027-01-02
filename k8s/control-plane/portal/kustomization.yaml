@@ -5,3 +5,5 @@ resources:
 - portal-headless.yaml
 - hpa.yaml
 - pdb.yaml
+commonAnnotations:
+  lots.dev/managed-by: lots

@@ -2,7 +2,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: default-deny
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
 spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
@@ -11,7 +11,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: broker-gateway
-  namespace: broker-gateway
+  namespace: lots-broker-gateway
 spec:
   podSelector:
     matchLabels:
@@ -78,7 +78,7 @@ spec:
           values: [internal-proxy, node-drain-sentinel]
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: agent-sessions
+          kubernetes.io/metadata.name: lots-sessions
       podSelector:
         matchLabels:
           lots.dev/sandbox: microvm
@@ -109,7 +109,7 @@ spec:
   - to:
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: taskd
+          kubernetes.io/metadata.name: lots-taskd
       podSelector:
         matchLabels:
           app.kubernetes.io/name: taskd
@@ -168,7 +168,7 @@ spec:
   - to:
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: lots
+          kubernetes.io/metadata.name: lots-cp
       podSelector:
         matchLabels:
           app.kubernetes.io/name: caddy
@@ -179,7 +179,7 @@ spec:
   - to:
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: lots
+          kubernetes.io/metadata.name: lots-cp
       podSelector:
         matchLabels:
           app.kubernetes.io/name: seaweedfs

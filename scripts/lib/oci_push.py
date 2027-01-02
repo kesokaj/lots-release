@@ -3,7 +3,7 @@
 Pushes an OCI layout tarball (``docker buildx build --output type=oci,dest=...``)
 or legacy ``docker save`` archive into in-cluster CP Zot over a local
 ``kubectl port-forward`` tunnel using strict TLS verification against the CP
-ClusterTrustBundle CA and ``server_hostname`` (``zot.lots.svc.cluster.local``).
+ClusterTrustBundle CA and ``server_hostname`` (``zot.lots-cp.svc.cluster.local``).
 Zero host Docker daemon config edits, zero insecure TLS skips, zero external tools.
 """
 
@@ -596,7 +596,7 @@ def main(argv: Sequence[str] | None = None, *, stdout: IO[str] | None = None) ->
     src_group.add_argument("--check-exists", action="store_true", help="Exit 0 with digest if repo:tag exists in Zot, or exit 2 if absent")
     parser.add_argument("--host", default="127.0.0.1", help="Local port-forward host")
     parser.add_argument("--port", required=True, type=int, help="Local port-forward port")
-    parser.add_argument("--server-name", default="zot.lots.svc.cluster.local", help="TLS SNI / cert hostname")
+    parser.add_argument("--server-name", default="zot.lots-cp.svc.cluster.local", help="TLS SNI / cert hostname")
     parser.add_argument("--ca-file", required=True, help="PEM CA bundle from ClusterTrustBundle")
     parser.add_argument("--repo", required=True, help="Target Zot repository (e.g. golden/session-base)")
     parser.add_argument("--tag", required=True, help="Target tag (e.g. v9)")

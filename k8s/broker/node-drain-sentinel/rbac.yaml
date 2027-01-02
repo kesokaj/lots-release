@@ -1,12 +1,12 @@
 # Least-privilege RBAC granting Portal worker pod readinessGate status patching
-# and UID-preconditioned pod recycling strictly inside namespace agent-sessions.
-# Applied only on clusters where namespace agent-sessions exists (co-located
+# and UID-preconditioned pod recycling strictly inside namespace lots-sessions.
+# Applied only on clusters where namespace lots-sessions exists (co-located
 # control-plane + broker installs).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: portal-worker-manager
-  namespace: agent-sessions
+  namespace: lots-sessions
 rules:
 - apiGroups: [""]
   resources: [pods]
@@ -19,7 +19,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: portal-worker-manager
-  namespace: agent-sessions
+  namespace: lots-sessions
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -27,4 +27,4 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: portal
-  namespace: lots
+  namespace: lots-cp
