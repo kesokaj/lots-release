@@ -284,11 +284,15 @@ spec:
         image: ${POSTGRES_IMAGE}
         args:
         - -c
-        - max_connections=400
+        - max_connections=1000
         - -c
-        - shared_buffers=512MB
+        - superuser_reserved_connections=10
         - -c
         - reserved_connections=5
+        - -c
+        - shared_buffers=1GB
+        - -c
+        - work_mem=4MB
         - -c
         - temp_file_limit=2GB
         - -c
@@ -334,9 +338,9 @@ spec:
         resources:
           requests:
             cpu: 250m
-            memory: 1Gi
+            memory: 2Gi
           limits:
-            memory: 4Gi
+            memory: 8Gi
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true

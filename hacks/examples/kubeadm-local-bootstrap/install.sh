@@ -3,9 +3,10 @@
 # Bootstraps a lean single-node baremetal kubeadm v1.37+ cluster with host
 # containerd (CRI + SystemdCgroup=true, coexisting safely with docker.service),
 # Cilium eBPF (kubeProxyReplacement=true, no Hubble), SHA-256 verified
-# metrics-server, hardened local-path-provisioner, non-sudo local-user kubectl,
-# and checkpoint/resume. Leaves /dev/kvm untouched (default 0660) so lots-agent
-# handles Substrate host-prep automatically on adoption (ADR-041).
+# metrics-server, non-sudo local-user kubectl, and checkpoint/resume.
+# Ephemeral Lots brokers require zero StorageClass or PVCs (ADR-026).
+# Leaves /dev/kvm untouched (default 0660) so lots-agent handles Substrate
+# host-prep automatically on adoption (ADR-041).
 set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,7 +26,7 @@ readonly STEPS=(
   "07_kubeconfig"
   "08_cilium"
   "09_metrics_server"
-  "10_storage_and_verify"
+  "10_verify"
 )
 
 STATUS_ONLY=0
@@ -55,7 +56,7 @@ Bootstrap a lean single-node baremetal kubeadm v1.37+ cluster ready for Lots
 
 Options:
   --status             Print cluster health summary and exit
-  --from-step <STEP>   Resume starting at STEP (01_preflight .. 10_storage_and_verify)
+  --from-step <STEP>   Resume starting at STEP (01_preflight .. 10_verify)
   --reset-checkpoints  Clear saved checkpoints before running
   -h, --help           Show this help message
 
@@ -358,8 +359,6 @@ load_pins_and_defaults() {
   fi
   METRICS_SERVER_VERSION="$(read_pin METRICS_SERVER_VERSION "${versions_file}")"
   METRICS_SERVER_COMPONENTS_SHA256="$(read_pin METRICS_SERVER_COMPONENTS_SHA256 "${versions_file}")"
-  LOCAL_PATH_PROVISIONER_IMAGE="$(read_pin LOCAL_PATH_PROVISIONER_IMAGE "${versions_file}")"
-  LOCAL_PATH_HELPER_IMAGE="$(read_pin LOCAL_PATH_HELPER_IMAGE "${versions_file}")"
   CLUSTER_POD_CIDR="$(read_pin CLUSTER_POD_CIDR "${stack_file}")"
   CLUSTER_SERVICE_CIDR="$(read_pin CLUSTER_SERVICE_CIDR "${stack_file}")"
 
@@ -375,8 +374,6 @@ load_pins_and_defaults() {
   validate_regex "CILIUM_CLI_SHA256" "${CILIUM_CLI_SHA256}" '^[0-9a-f]{64}$'
   validate_regex "METRICS_SERVER_VERSION" "${METRICS_SERVER_VERSION}" '^v[0-9]+\.[0-9]+\.[0-9]+$'
   validate_regex "METRICS_SERVER_COMPONENTS_SHA256" "${METRICS_SERVER_COMPONENTS_SHA256}" '^[0-9a-f]{64}$'
-  validate_regex "LOCAL_PATH_PROVISIONER_IMAGE" "${LOCAL_PATH_PROVISIONER_IMAGE}" '^[a-zA-Z0-9._:/-]+:[^[:space:]@]+@sha256:[0-9a-f]{64}$'
-  validate_regex "LOCAL_PATH_HELPER_IMAGE" "${LOCAL_PATH_HELPER_IMAGE}" '^[a-zA-Z0-9._:/-]+:[^[:space:]@]+@sha256:[0-9a-f]{64}$'
   validate_cidr "CLUSTER_POD_CIDR" "${CLUSTER_POD_CIDR}"
   validate_cidr "CLUSTER_SERVICE_CIDR" "${CLUSTER_SERVICE_CIDR}"
   validate_ipv4 "NODE_IP" "${NODE_IP}" 0
@@ -401,7 +398,6 @@ show_status() {
   log_info "kubelet: ${kubelet_state:-inactive} | containerd: ${containerd_state:-inactive}"
   kubectl get nodes -o wide || true
   kubectl top nodes 2>/dev/null || log_warn "kubectl top nodes not ready yet"
-  kubectl get storageclass || true
   if command -v cilium >/dev/null 2>&1; then
     cilium status --brief || true
   fi
@@ -418,8 +414,7 @@ step_01_preflight() {
   for req_file in \
     "${SCRIPT_DIR}/kubeadm-config.yaml.tmpl" \
     "${REPO_ROOT}/k8s/prereqs/modules-k8s.conf" \
-    "${REPO_ROOT}/k8s/prereqs/sysctl-k8s.conf" \
-    "${REPO_ROOT}/k8s/prereqs/local-path-provisioner.yaml.tmpl"; do
+    "${REPO_ROOT}/k8s/prereqs/sysctl-k8s.conf"; do
     [[ -f "${req_file}" ]] || die "missing required file: ${req_file}"
   done
 
@@ -684,18 +679,9 @@ step_09_metrics_server() {
   log_ok "metrics-server ${METRICS_SERVER_VERSION} is ready"
 }
 
-step_10_storage_and_verify() {
-  log_info "[10/10] Installing hardened local-path-provisioner and verifying cluster..."
+step_10_verify() {
+  log_info "[10/10] Verifying cluster..."
   resolve_root_kubeconfig
-  install -d -o 0 -g 0 -m 0700 /opt/local-path-provisioner
-  # shellcheck disable=SC2016
-  LOCAL_PATH_PROVISIONER_IMAGE="${LOCAL_PATH_PROVISIONER_IMAGE}" \
-  LOCAL_PATH_HELPER_IMAGE="${LOCAL_PATH_HELPER_IMAGE}" \
-    envsubst '${LOCAL_PATH_PROVISIONER_IMAGE} ${LOCAL_PATH_HELPER_IMAGE}' \
-    <"${REPO_ROOT}/k8s/prereqs/local-path-provisioner.yaml.tmpl" |
-    kubectl apply -f -
-
-  kubectl -n local-path-storage rollout status deploy/local-path-provisioner --timeout=180s
   kubectl wait --for=condition=Ready "node/${NODE_NAME}" --timeout=180s
 
   local cert_res
@@ -703,7 +689,7 @@ step_10_storage_and_verify() {
   grep -qx 'podcertificaterequests.certificates.k8s.io' <<<"${cert_res}" || die "PodCertificateRequest v1 API missing"
   grep -qx 'clustertrustbundles.certificates.k8s.io' <<<"${cert_res}" || die "ClusterTrustBundle v1 API missing"
 
-  log_ok "cluster verified (node Ready, Cilium healthy, metrics-server & local-path ready, certificates.k8s.io/v1 GA present)"
+  log_ok "cluster verified (node Ready, Cilium healthy, metrics-server ready, certificates.k8s.io/v1 GA present)"
 }
 
 main() {
@@ -752,7 +738,7 @@ main() {
   clear_checkpoint
   log_ok "kubeadm ${KUBERNETES_VERSION} + Cilium ${CILIUM_VERSION} bootstrap complete."
   log_info "Node: ${NODE_NAME} (${NODE_IP}) | Log: ${LOG_FILE}"
-  log_info "Verify: kubectl get nodes && kubectl top nodes && cilium status && kubectl get sc"
+  log_info "Verify: kubectl get nodes && kubectl top nodes && cilium status"
 }
 
 main "$@"

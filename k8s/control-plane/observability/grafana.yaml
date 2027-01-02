@@ -882,13 +882,13 @@ data:
             {
               "refId": "A",
               "datasource": { "type": "prometheus", "uid": "mimir" },
-              "expr": "histogram_quantile(0.95, sum by (le, broker_id, route) (rate(lots_cp_proxy_duration_seconds_bucket{broker_id=~\"$broker\",route!=\"pg_stream\"}[5m])))",
+              "expr": "histogram_quantile(0.95, sum by (le, broker_id, route) (rate(lots_cp_proxy_duration_seconds_bucket{broker_id=~\"$broker\",route!~\"pg|pg_stream\"}[5m])))",
               "legendFormat": "p95 {{broker_id}} {{route}}"
             },
             {
               "refId": "B",
               "datasource": { "type": "prometheus", "uid": "mimir" },
-              "expr": "sum by (broker_id, route) (rate(lots_cp_proxy_bytes_total{broker_id=~\"$broker\",route!=\"pg_stream\"}[5m]))",
+              "expr": "sum by (broker_id, route) (rate(lots_cp_proxy_bytes_total{broker_id=~\"$broker\",route!~\"pg|pg_stream\"}[5m]))",
               "legendFormat": "bytes/s {{broker_id}} {{route}}"
             }
           ]

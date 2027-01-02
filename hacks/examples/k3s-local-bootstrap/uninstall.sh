@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Reference example ONLY (not part of the ADR-020 scripts/ installer).
-# Completely removes the single-node K3s + Cilium + local-path cluster created
+# Completely removes the single-node K3s + Cilium cluster created
 # by install.sh, resets /dev/kvm to 0660, and preserves host docker.service
 # and /usr/bin/kubectl.
 set -euo pipefail
@@ -23,7 +23,7 @@ show_usage() {
   cat <<'EOF'
 Usage: sudo ./uninstall.sh [--yes]
 
-Remove the single-node K3s + Cilium + local-path cluster installed by install.sh.
+Remove the single-node K3s + Cilium cluster installed by install.sh.
 Preserves host docker.service and /usr/bin/kubectl. Resets /dev/kvm to 0660.
 
 Options:
@@ -63,7 +63,7 @@ confirm_uninstall() {
     die "refusing non-interactive uninstall without --yes"
   fi
   local reply=""
-  printf "This will permanently delete the local K3s cluster and /opt/local-path-provisioner. Type 'yes' to continue: "
+  printf "This will permanently delete the local K3s cluster. Type 'yes' to continue: "
   read -r reply
   [[ "${reply}" == "yes" ]] || die "uninstall aborted"
 }
@@ -255,7 +255,7 @@ main() {
   fi
   rm -rf /sys/fs/bpf/tc/globals/cilium_* /sys/fs/bpf/cilium
 
-  log_info "Removing K3s, CNI, storage, and Lots host-prep files..."
+  log_info "Removing K3s, CNI, and Lots host-prep files..."
   rm -rf \
     /etc/rancher/k3s \
     /var/lib/rancher/k3s \
@@ -265,7 +265,6 @@ main() {
     /run/cilium \
     /var/run/cilium \
     /run/k3s \
-    /opt/local-path-provisioner \
     /etc/modules-load.d/k8s.conf \
     /etc/sysctl.d/99-k8s.conf \
     /etc/sysctl.d/99-lots-k8s.conf \

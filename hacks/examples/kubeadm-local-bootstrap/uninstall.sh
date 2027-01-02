@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Reference example ONLY (not part of the ADR-020 scripts/ installer).
-# Completely removes the single-node kubeadm + Cilium + metrics-server +
-# local-path cluster created by install.sh, resets /dev/kvm to 0660, restores
-# any backed-up containerd config, and preserves host docker.service and
-# /usr/bin/kubectl.
+# Completely removes the single-node kubeadm + Cilium + metrics-server cluster
+# created by install.sh, resets /dev/kvm to 0660, restores any backed-up
+# containerd config, and preserves host docker.service and /usr/bin/kubectl.
 set -euo pipefail
 
 readonly STATE_DIR="/var/lib/lots-kubeadm-bootstrap"
@@ -22,8 +21,8 @@ show_usage() {
   cat <<'EOF'
 Usage: sudo ./uninstall.sh [--yes]
 
-Remove the single-node kubeadm + Cilium + metrics-server + local-path cluster
-installed by install.sh. Preserves host docker.service and /usr/bin/kubectl.
+Remove the single-node kubeadm + Cilium + metrics-server cluster installed
+by install.sh. Preserves host docker.service and /usr/bin/kubectl.
 Resets /dev/kvm to 0660.
 
 Options:
@@ -63,7 +62,7 @@ confirm_uninstall() {
     die "refusing non-interactive uninstall without --yes"
   fi
   local reply=""
-  printf "This will permanently delete the local kubeadm cluster and /opt/local-path-provisioner. Type 'yes' to continue: "
+  printf "This will permanently delete the local kubeadm cluster. Type 'yes' to continue: "
   read -r reply
   [[ "${reply}" == "yes" ]] || die "uninstall aborted"
 }
@@ -228,7 +227,7 @@ main() {
   fi
   rm -rf /sys/fs/bpf/tc/globals/cilium_* /sys/fs/bpf/cilium
 
-  log_info "Removing kubeadm, CNI, storage, and Lots host-prep files..."
+  log_info "Removing kubeadm, CNI, and Lots host-prep files..."
   rm -rf \
     /etc/kubernetes \
     /var/lib/kubelet \
@@ -237,7 +236,6 @@ main() {
     /opt/cni \
     /run/cilium \
     /var/run/cilium \
-    /opt/local-path-provisioner \
     /etc/modules-load.d/k8s.conf \
     /etc/sysctl.d/99-k8s.conf \
     /etc/sysctl.d/99-lots-k8s.conf \

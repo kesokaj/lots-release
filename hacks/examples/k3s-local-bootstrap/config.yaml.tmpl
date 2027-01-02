@@ -1,9 +1,10 @@
 # Single-node K3s v1.37+ configuration template (rendered by install.sh).
 # Reference example only — not part of the ADR-020 scripts/ installer.
 # Flannel, kube-proxy, Traefik, ServiceLB, and default local-storage are
-# disabled so Cilium eBPF and hardened k8s/prereqs/local-path-provisioner
-# provide exact 1:1 parity with kubeadm-local-bootstrap. K3s's built-in
-# metrics-server remains enabled for kubectl top and Lots ADR-029 rebalancing.
+# disabled so Cilium eBPF provides exact 1:1 parity with
+# kubeadm-local-bootstrap (ephemeral Lots brokers require zero StorageClass
+# or PVCs per ADR-026). K3s's built-in metrics-server remains enabled for
+# kubectl top and Lots ADR-029 rebalancing.
 node-name: "${NODE_NAME}"
 node-ip: "${NODE_IP}"
 flannel-backend: "none"
