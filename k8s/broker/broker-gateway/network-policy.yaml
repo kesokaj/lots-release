@@ -3,6 +3,8 @@ kind: NetworkPolicy
 metadata:
   name: default-deny
   namespace: lots-broker-gateway
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
@@ -12,6 +14,8 @@ kind: NetworkPolicy
 metadata:
   name: broker-gateway
   namespace: lots-broker-gateway
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchLabels:
@@ -196,3 +200,52 @@ spec:
     ports:
     - protocol: TCP
       port: 4318
+---
+# Node drain sentinel DaemonSet in lots-broker-gateway (BUG-089): reaches
+# cluster DNS (kube-dns and GKE Dataplane V2 node-local-dns), broker-gateway
+# :8088 /internal/workers/drain-node, and GCP instance metadata
+# (169.254.169.254:80) for Spot VM preemption and host-maintenance notices.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: node-drain-sentinel
+  namespace: lots-broker-gateway
+  annotations:
+    lots.dev/managed-by: lots
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: node-drain-sentinel
+  policyTypes: [Ingress, Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: node-local-dns
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: broker-gateway
+    ports:
+    - protocol: TCP
+      port: 8088
+  - to:
+    - ipBlock:
+        cidr: 169.254.169.254/32
+    ports:
+    - protocol: TCP
+      port: 80

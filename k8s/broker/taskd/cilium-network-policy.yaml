@@ -24,11 +24,14 @@ spec:
         protocol: TCP
       - port: "6443"
         protocol: TCP
-  # Cluster DNS (kube-system/kube-dns).
+  # Cluster DNS (kube-system/kube-dns and GKE Dataplane V2 node-local-dns, BUG-088).
   - toEndpoints:
     - matchLabels:
         "k8s:io.kubernetes.pod.namespace": kube-system
         k8s-app: kube-dns
+    - matchLabels:
+        "k8s:io.kubernetes.pod.namespace": kube-system
+        k8s-app: node-local-dns
     toPorts:
     - ports:
       - port: "53"

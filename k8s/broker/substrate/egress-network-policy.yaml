@@ -28,7 +28,7 @@ spec:
       app: atenet-egress
   policyTypes: [Egress]
   egress:
-  # Cluster DNS (kube-system/kube-dns).
+  # Cluster DNS (kube-system/kube-dns and GKE Dataplane V2 node-local-dns, BUG-088).
   - to:
     - namespaceSelector:
         matchLabels:
@@ -36,6 +36,12 @@ spec:
       podSelector:
         matchLabels:
           k8s-app: kube-dns
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: node-local-dns
     ports:
     - protocol: UDP
       port: 53

@@ -8,6 +8,8 @@ kind: NetworkPolicy
 metadata:
   name: internal-proxy-broker
   namespace: lots-broker-gateway
+  annotations:
+    lots.dev/managed-by: lots
 spec:
   podSelector:
     matchLabels:
@@ -25,6 +27,7 @@ spec:
     - protocol: TCP
       port: 8087
   egress:
+  # Cluster DNS (kube-system/kube-dns and GKE Dataplane V2 node-local-dns, BUG-088).
   - to:
     - namespaceSelector:
         matchLabels:
@@ -32,6 +35,12 @@ spec:
       podSelector:
         matchLabels:
           k8s-app: kube-dns
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: node-local-dns
     ports:
     - protocol: UDP
       port: 53
